@@ -42,6 +42,22 @@ pub(super) fn ready() -> bool { READY.load(Ordering::Acquire) }
 /// El motor recién arrancado; se lo queda quien presenta.
 pub(super) fn take() -> Option<Motor> { if ready() { NEW.lock().unwrap().take() } else { None } }
 
+type Launcher = Box<dyn Fn() -> io::Result<Motor> + Send + Sync>;
+/// Cómo se levanta en este teléfono; sin decirlo, como en el M11.
+static LAUNCHER: std::sync::OnceLock<Launcher> = std::sync::OnceLock::new();
+
+/// Con otro motor que el del M11.
+#[cfg(feature = "mini")]
+pub(super) fn start_with(how: Launcher) {
+    // Una versión que ya colgó el teléfono no lo vuelve a intentar.
+    let mark = Path::new(crate::STATE_DIR).join("gpu-no");
+    let me = crate::BUILD_ID;
+    if fs::read_to_string(&mark).is_ok_and(|t| t == me) { return say("con esta versión colgó el teléfono: pinta la CPU"); }
+    if Path::new(crate::STATE_DIR).join("gpu-probando").exists() { let _ = fs::write(&mark, me); }
+    let _ = LAUNCHER.set(how);
+    start();
+}
+
 /// Con `/vendor` y `/system` montados y los nodos creados.
 pub(super) fn start() {
     // Una sola oportunidad: con la pantalla colgada no se puede hacer nada.
@@ -52,13 +68,13 @@ pub(super) fn start() {
     };
     let path = Path::new("/tmp/gpu-motor");
     let (w, h) = (720, 1560);
-    let made = fs::write(path, PROGRAM)
+    let made = if let Some(how) = LAUNCHER.get() { how() } else { fs::write(path, PROGRAM)
         .and_then(|_| fs::set_permissions(path, fs::Permissions::from_mode(0o700)))
         .and_then(|_| {
             let mut program = crate::bench::android(path);
             crate::camera::for_gpu(&mut program);
-            Motor::launch(program, w, h)
-        });
+            Motor::launch(program, w, h, false)
+        }) };
     match made {
         Ok(m) => {
             *NEW.lock().unwrap() = Some(m);
@@ -83,10 +99,15 @@ pub(super) struct Motor {
     output: ChildStdout,
     wire: Wire,
     refused: u32,
+    /// Sabe girar el lienzo, y cómo lo tiene: ancho, alto y giro.
+    turns: bool,
+    face: (usize, usize, u32),
+    /// ¿Se ve en la pantalla lo que enseña? Sin saberlo, se mira.
+    pub(super) seen: Option<bool>,
 }
 
 impl Motor {
-    fn launch(mut program: std::process::Command, w: usize, h: usize) -> io::Result<Motor> {
+    pub(super) fn launch(mut program: std::process::Command, w: usize, h: usize, turns: bool) -> io::Result<Motor> {
         let mut child = program.arg(w.to_string()).arg(h.to_string())
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
         if let Some(err) = child.stderr.take() { std::thread::spawn(move || tell(err)); }
@@ -94,13 +115,22 @@ impl Motor {
         let output = child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?;
         // Un tubo grande: las imágenes entran sin tanto ir y venir.
         unsafe { libc::fcntl(input.as_raw_fd(), libc::F_SETPIPE_SZ, 1 << 20) };
-        let mut m = Motor { child, input: BufWriter::with_capacity(64 << 10, input), output, wire: Wire::default(), refused: 0 };
+        let mut m = Motor { child, input: BufWriter::with_capacity(64 << 10, input), output, wire: Wire::default(), refused: 0, turns, face: (w, h, 0), seen: if turns { None } else { Some(true) } };
         m.answer(1, Duration::from_secs(20))?;
         Ok(m)
     }
 
-    /// Dibuja y enseña. Devuelve milisegundos de GPU y hasta la pantalla.
-    pub(super) fn show(&mut self, scene: &Scene) -> io::Result<(f64, f64)> {
+    #[cfg(feature = "mini")]
+    pub(super) fn child(&self) -> &Child { &self.child }
+
+    /// Dibuja y enseña. `turn`: 1 o 3 si la imagen va tumbada. Devuelve
+    /// milisegundos de GPU y hasta la pantalla.
+    pub(super) fn show(&mut self, scene: &Scene, turn: u32) -> io::Result<(f64, f64)> {
+        let face = (scene.width, scene.height, turn);
+        if self.turns && face != self.face {
+            for w in [5, 12, face.0 as u32, face.1 as u32, turn] { self.input.write_all(&w.to_le_bytes())?; }
+            self.face = face;
+        }
         self.wire.frame(scene, &mut self.input)?;
         self.input.flush()?;
         let r = self.answer(2, Duration::from_secs(4))?;
@@ -110,6 +140,24 @@ impl Motor {
         if self.refused == 1 { say(&format!("el panel no admite el fotograma (error {})", word(3))); }
         if self.refused > 60 { return Err(io::Error::other("el panel rechaza los fotogramas")); }
         Ok((word(1) as f64 / 1000.0, word(2).saturating_sub(word(1)) as f64 / 1000.0))
+    }
+
+    /// Mira si lo último enseñado está en la memoria que lee la pantalla. Si
+    /// no, deja de enseñar: las imágenes se piden con `grab` y las pone la CPU.
+    pub(super) fn check(&mut self, turn: u32) -> io::Result<()> {
+        if self.seen.is_some() || turn != 0 { return Ok(()); }
+        std::thread::sleep(Duration::from_millis(40));
+        let px = self.grab()?;
+        let Some(ok) = on_panel(&px, self.face.0, self.face.1)? else { return Ok(()) };
+        self.seen = Some(ok);
+        if ok { say("lo que dibuja llega a la pantalla"); return Ok(()); }
+        // Que lo ponga él mismo en el panel; si no sabe con este, la CPU.
+        self.input.write_all(&[7, 0, 0, 0, 0, 0, 0, 0])?;
+        self.input.flush()?;
+        let can = self.answer(4, Duration::from_secs(4))?.first() == Some(&1);
+        say(if can { "lo que dibuja lo pone él mismo en el panel" } else { "la GPU dibuja y la CPU lo enseña" });
+        if can { self.seen = Some(true); }
+        Ok(())
     }
 
     /// Lo que hay de verdad en la memoria de la GPU, en ARGB.
@@ -164,6 +212,36 @@ impl Motor {
                 None => say("ha caído demasiadas veces: se queda la CPU"),
             }
         }).ok();
+    }
+}
+
+/// ¿Está esta imagen, agrandada, en la parte de `fb0` que se ve? `None` si es
+/// casi toda negra y no se puede saber.
+fn on_panel(px: &[u32], w: usize, h: usize) -> io::Result<Option<bool>> {
+    let points: Vec<(usize, usize)> = (1..30).flat_map(|j| (1..20).map(move |i| (i * w / 20, j * h / 30))).collect();
+    let lit = |p: u32| (p >> 16 & 255) + (p >> 8 & 255) + (p & 255) > 60;
+    if points.iter().filter(|(x, y)| lit(px[y * w + x])).count() < points.len() / 8 { return Ok(None); }
+    let fb = fs::File::open("/dev/graphics/fb0")?;
+    let (mut var, mut fix) = (crate::FbVarScreeninfo::default(), crate::FbFixScreeninfo::default());
+    // SAFETY: las dos estructuras son las del núcleo; el mapa se lee dentro de su tamaño y se suelta.
+    unsafe {
+        if libc::ioctl(fb.as_raw_fd(), crate::FBIOGET_VSCREENINFO as _, &mut var) != 0 || libc::ioctl(fb.as_raw_fd(), crate::FBIOGET_FSCREENINFO as _, &mut fix) != 0 { return Err(io::Error::last_os_error()); }
+        let (len, line) = (fix.smem_len as usize, fix.line_length as usize);
+        let (big, tall) = (var.xres as usize / w, var.yres as usize / h);
+        if big == 0 || tall == 0 { return Ok(Some(false)); }
+        let map = libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_SHARED, fb.as_raw_fd(), 0);
+        if map == libc::MAP_FAILED { return Err(io::Error::last_os_error()); }
+        let alike = |first: usize| points.iter().filter(|(x, y)| {
+            let at = (first + y * tall) * line + x * big * 4;
+            if at + 4 > len { return false; }
+            let (q, p) = (((map as *const u8).add(at) as *const u32).read_volatile(), px[y * w + x]);
+            [(0, 16), (8, 8), (16, 0)].iter().all(|(a, b)| (q >> a & 255).abs_diff(p >> b & 255) < 48)
+        }).count() * 100 / points.len();
+        let pages: Vec<usize> = (0..3).map(|n| alike(n * var.yres as usize)).collect();
+        let now = alike(var.yoffset as usize);
+        libc::munmap(map, len);
+        say(&format!("parecido con la pantalla: {now}% donde mira (fila {}), {pages:?} por imagen", var.yoffset));
+        Ok(Some(now >= 85))
     }
 }
 

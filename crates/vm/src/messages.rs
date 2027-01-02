@@ -238,6 +238,7 @@ impl Vm {
     /// es raíz del GC: ya no está en la cola.
     pub(crate) fn deliver_message(&mut self, handler: u32, msg: u32, runnable: u32) {
         let worker = self.on_worker();
+        if !worker && runnable != 0 { self.mini_layout_first(); }
         let saved = if worker { self.local_roots.len() } else { self.extra_gc_roots.len() };
         let roots = if worker { &mut self.local_roots } else { &mut self.extra_gc_roots };
         roots.extend([handler, msg, runnable].into_iter().filter(|h| *h != 0));

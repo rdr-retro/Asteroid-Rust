@@ -619,6 +619,8 @@ pub struct QsState {
     pub bluetooth: bool,
     pub flashlight: bool,
     pub dnd: bool,
+    /// Callado, pero vibrando.
+    pub vibrate: bool,
     pub auto_rotate: bool,
     pub airplane: bool,
     pub battery_saver: bool,
@@ -637,6 +639,7 @@ impl Default for QsState {
             bluetooth: false,
             flashlight: false,
             dnd: false,
+            vibrate: false,
             auto_rotate: true,
             airplane: false,
             battery_saver: false,

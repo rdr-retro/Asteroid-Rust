@@ -106,6 +106,7 @@ impl Vm {
                 let axis = name == "getAxisVelocity";
                 let id = if axis && sig == "(II)F" { a(2) as i32 } else if !axis && sig == "(I)F" { a(1) as i32 } else { t.active };
                 let (x, y) = t.velocity(id);
+                self.mini_finger(x);
                 float(match (name, a(1)) { ("getXVelocity", _) | ("getAxisVelocity", 0) => x, ("getYVelocity", _) | ("getAxisVelocity", 1) => y, _ => 0.0 })
             }
             _ => None,

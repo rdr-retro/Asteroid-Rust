@@ -22,6 +22,9 @@ asteroid-bridge = { path = "../bridge", features = ["vm"] }
 ab_glyph = "0.2"
 libc = "0.2"
 
+[build-dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
+
 [features]
 # HTTPS (rustls + ring): necesita compilador C para aarch64 al
 # compilar ring. Sin ella (--no-default-features) el init compila
@@ -31,3 +34,10 @@ fastalloc = ["asteroid-apk/fastalloc"]
 tls = ["asteroid-vm/tls"]
 # SQLite real para las apps (WhatsApp guarda todo en bases de datos).
 sqlite = ["asteroid-vm/sqlite"]
+# Canal OTA exclusivo del Galaxy S3 Mini (repositorio y clave propios).
+s3mini = ["asteroid-ota/s3mini"]
+# HTC One M7: canal OTA propio, Wi-Fi BCM4335 y teclas bajo la pantalla.
+m7 = ["asteroid-ota/m7"]
+# La versión Galaxy Mini (TouchWiz y sus apps) en el HTC One M7.
+# Con Toby nav, el navegador de ASTEROID.
+mini = ["m7", "asteroid-apk/toby"]

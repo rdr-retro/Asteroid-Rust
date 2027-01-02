@@ -696,37 +696,6 @@ impl Vm {
                 }
                 _ => None,
             },
-            ZONE => {
-                if name == "getAvailableIDs" {
-                    let only = (!sig.starts_with("()")).then(|| a(0) as i32);
-                    let ids = crate::localtime::zone_names(only);
-                    return Some((|| {
-                        let arr = self.alloc_array("[Ljava/lang/String;", ids.len())?;
-                        for (i, id) in ids.iter().enumerate() { let h = self.alloc_string(id); self.array_set_at(arr, i, h as u64)?; }
-                        Ok(Outcome::ReturnObject(arr))
-                    })());
-                }
-                let Some(ObjectKind::RustTimeZone { id, offset_min }) = self.object(recv).map(|o| &o.kind) else { return None };
-                let (fixed, zone) = (*offset_min * 60, crate::localtime::zone(id));
-                // Segundos: diferencia total y parte de verano en ese instante.
-                let at = |ms: i64| zone.as_ref().map_or((fixed, 0), |z| z.at(ms.div_euclid(1000)));
-                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
-                match name {
-                    "getOffset" if sig == "(J)I" => int(at((a(1) as u64 | (a(2) as u64) << 32) as i64).0 * 1000),
-                    "getRawOffset" => { let (o, d) = at(now); int((o - d) * 1000) }
-                    "inDaylightTime" => match self.object(a(1)).map(|o| &o.kind) {
-                        Some(ObjectKind::RustDate(ms)) => int((at(*ms).1 != 0) as i32),
-                        _ => throw("Ljava/lang/NullPointerException;", "date"),
-                    },
-                    "useDaylightTime" | "observesDaylightTime" => int(zone.as_ref().is_some_and(|z| z.saves(now / 1000) != 0) as i32),
-                    "getDSTSavings" => int(zone.as_ref().map_or(0, |z| z.saves(now / 1000)) * 1000),
-                    "hasSameRules" => {
-                        let other = match self.object(a(1)).map(|o| &o.kind) { Some(ObjectKind::RustTimeZone { id, offset_min }) => Some((crate::localtime::zone(id), *offset_min * 60)), _ => None };
-                        int(other.is_some_and(|(z, f)| z == zone && (zone.is_some() || f == fixed)) as i32)
-                    }
-                    _ => self.erased_call(declaring, args, sig, name),
-                }
-            }
             _ => self.erased_call(declaring, args, sig, name),
         }
     }
@@ -794,7 +763,6 @@ impl Vm {
     /// Clases que en el catálogo moderno se declaran enteras aquí.
     pub(super) fn register_java17(&mut self) {
         let nm = |name: &str, sig: &str| MethodInfo { name: name.into(), access_flags: 1, signature: sig.into(), kind: MethodKind::Native(NativeFn::AndroidFrameworkFn) };
-        let stat = |name: &str, sig: &str| MethodInfo { access_flags: 9, ..nm(name, sig) };
         // La cola con prioridad que espera guarda y ordena como la normal.
         if let Some(queue) = self.classes.get("Ljava/util/PriorityQueue;").map(|q| q.methods.clone()) {
             self.classes.insert(PBQ.into(), ClassInfo { descriptor: PBQ.into(), superclass: Some(OBJ.into()), static_fields: vec![], instance_fields: vec![], methods: queue });
@@ -824,11 +792,11 @@ impl Vm {
                 nm("poll", "(JLjava/util/concurrent/TimeUnit;)Ljava/lang/Object;"), nm("remainingCapacity", "()I"),
                 nm("drainTo", "(Ljava/util/Collection;)I"), nm("drainTo", "(Ljava/util/Collection;I)I"),
             ]),
-            (ZONE, vec![
-                stat("getAvailableIDs", "()[Ljava/lang/String;"), stat("getAvailableIDs", "(I)[Ljava/lang/String;"),
-                nm("getOffset", "(J)I"), nm("getRawOffset", "()I"), nm("inDaylightTime", "(Ljava/util/Date;)Z"), nm("useDaylightTime", "()Z"),
-                nm("observesDaylightTime", "()Z"), nm("getDSTSavings", "()I"), nm("hasSameRules", "(Ljava/util/TimeZone;)Z"),
-            ]),
+            // El resto de TimeZone ya está en la biblioteca común.
+            (ZONE, vec![MethodInfo {
+                kind: MethodKind::Native(NativeFn::TimeZoneFn),
+                ..nm("observesDaylightTime", "()Z")
+            }]),
         ] {
             // Los métodos ya declarados que no se rehacen aquí (getChannel) se quedan.
             let old = self.classes.get(desc).map(|i| i.methods.clone()).unwrap_or_default();

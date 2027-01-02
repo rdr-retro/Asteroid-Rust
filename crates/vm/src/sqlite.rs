@@ -883,7 +883,9 @@ impl Vm {
             return Some(Ok(Outcome::ReturnVoid));
         }
         // Cursor propio de la app: solo define getCount/getColumnNames/getX.
-        if !modern || !self.class_is(class, ABSTRACT) || self.class_is(class, "Landroid/database/MatrixCursor;") {
+        let mine = modern || self.mini() && !self.cursors.contains_key(&recv)
+            && self.find_method_declaring(class, "getCount", "()I").is_some_and(|(_, m)| matches!(m.kind, crate::object::MethodKind::Code { .. }));
+        if !mine || !self.class_is(class, ABSTRACT) || self.class_is(class, "Landroid/database/MatrixCursor;") {
             return None;
         }
         let pos = self.obj_field(recv, ABSTRACT, "mPos", "I") as i32;

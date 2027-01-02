@@ -41,10 +41,16 @@ use asteroid_vm::{InstalledPackage, PackageActivity, Vm};
 
 mod camera;
 mod camera_hal;
+#[cfg(feature = "mini")]
+mod phones;
 mod cpu;
 mod audio;
 mod bench;
 mod dhcp;
+#[cfg_attr(not(feature = "mini"), allow(dead_code))]
+mod mini;
+#[cfg_attr(not(feature = "mini"), allow(dead_code))]
+mod sound_m7;
 mod gpu;
 mod modem;
 mod sound;
@@ -61,10 +67,33 @@ mod super_camera;
 /// Densidad para un ancho de panel: lógico ~360dp de ancho
 /// (720px -> 2.0 exacto en el M11), acotada 1.0..=3.0.
 /// Número de esta versión: el de la ROM y el de la actualización.
+#[cfg(not(any(feature = "s3mini", feature = "m7")))]
 macro_rules! version { () => { "106" } }
+#[cfg(feature = "s3mini")]
+macro_rules! version { () => { "34" } }
+#[cfg(all(feature = "m7", not(feature = "mini")))]
+macro_rules! version { () => { "4" } }
+#[cfg(feature = "mini")]
+macro_rules! version { () => { "26" } }
+#[cfg(feature = "s3mini")]
+#[used]
+static BUILD_ID: &str = "ASTEROID_S3MINI_VERSION=34";
+#[cfg(all(feature = "m7", not(feature = "mini")))]
+#[used]
+static BUILD_ID: &str = "ASTEROID_M7_VERSION=4";
+#[cfg(feature = "mini")]
+#[used]
+static BUILD_ID: &str = "ASTEROID_M7_VERSION=27 ASTEROID_GALAXY_MINI";
+#[cfg(all(feature = "s3mini", feature = "m7"))]
+compile_error!("un programa es para un solo teléfono: s3mini o m7");
+/// Teléfonos en los que el primer proceso es un supervisor que vive en el
+/// arranque y el sistema está en `/cache` (Galaxy S3 mini, HTC One M7).
+const SUPERVISED: bool = cfg!(any(feature = "s3mini", feature = "m7"));
 pub(crate) use version;
 
 fn density_for_width(width: usize) -> f32 {
+    // El Galaxy Mini: 320 dp de ancho, como el original.
+    if cfg!(feature = "mini") { return width as f32 / 320.0; }
     // Galaxy S3 mini (golden): 480x800 hdpi = 1.5 exacto
     // (320x533dp logicos, su densidad de fabrica).
     if width <= 480 {
@@ -90,12 +119,17 @@ fn read_battery_in(root: &Path) -> Option<(u8, bool)> {
                 .ok()
                 .map(|s| s.trim().to_string())
         };
-        let Some(cap) = read("capacity")
-            .and_then(|s| s.parse::<i32>().ok())
-            .filter(|c| (0..=100).contains(c))
-        else {
-            continue;
-        };
+        // La de un mando, un ratón o unos auriculares no es la del teléfono.
+        if read("scope").is_some_and(|s| s.eq_ignore_ascii_case("Device")) || read("present").as_deref() == Some("0") { continue; }
+        let number = |name: &str| read(name).and_then(|s| s.parse::<i64>().ok());
+        // Recién cargada puede pasar algo de 100; sin porcentaje, lo que
+        // queda entre lo que cabe.
+        let cap = number("capacity").filter(|c| (0..=110).contains(c)).map(|c| c.min(100)).or_else(|| {
+            if number("capacity").is_some() { return None; }
+            let share = |now: &str, full: &str| Some((number(now)?.max(0) * 100 / number(full).filter(|f| *f > 0)?).min(100));
+            share("charge_now", "charge_full").or_else(|| share("energy_now", "energy_full"))
+        });
+        let Some(cap) = cap else { continue };
         let status = read("status").unwrap_or_default();
         let charging = status.eq_ignore_ascii_case("Charging") || plugged;
         let is_battery = read("type")
@@ -128,7 +162,15 @@ fn read_battery() -> Option<(u8, bool)> {
 }
 
 const SYSTEM_DIR: &str = "/android2rust";
-const DATA_DIR: &str = "/android2rust/data";
+/// ¿Corre en el teléfono y no en una prueba? En el M11 es el primer proceso;
+/// en el S3 mini y el HTC One M7 lo lanza el supervisor.
+fn on_device() -> bool {
+    std::process::id() == 1 || SUPERVISED && cfg!(target_arch = "arm") && std::env::var_os("A2R_PRUEBA").is_none()
+}
+/// Donde se guarda lo del equipo (redes, marcas de seguridad). El S3 mini
+/// tiene el sistema en `/cache`, y su `/data` puede no ser nuestra.
+const STATE_DIR: &str = if SUPERVISED { SYSTEM_DIR } else { "/data/android2rust" };
+const DATA_DIR: &str = if cfg!(feature = "mini") { "/android2rust/mini/datos" } else { "/android2rust/data" };
 
 /// Rutas de log persistente. El v4 solo escribía en
 /// /android2rust/init.log, que solo existe si el sistema se
@@ -435,6 +477,21 @@ fn wake_display() {
         }
     }
     asteroid_vm::brightness17::light_panel();
+    key_lights(true);
+}
+
+/// La luz de las teclas bajo la pantalla, donde las haya.
+fn key_lights(on: bool) {
+    let light = "/sys/class/leds/button-backlight";
+    if !Path::new(light).is_dir() { return; }
+    let most = std::fs::read_to_string(format!("{light}/max_brightness")).ok().map_or_else(|| "255".into(), |t| t.trim().to_string());
+    write_sysfs(&format!("{light}/brightness"), if on { &most } else { "0" });
+}
+
+/// El toque corto con el que Android 2.2 contesta a esas teclas.
+fn key_buzz() {
+    const VIBRATOR: &str = "/sys/class/timed_output/vibrator/enable";
+    if Path::new(VIBRATOR).exists() { write_sysfs(VIBRATOR, "35"); }
 }
 
 /// Apaga panel y backlight (botón power, v21): espejo de
@@ -442,6 +499,7 @@ fn wake_display() {
 /// aquí, así aunque un sysfs no responda la pantalla queda
 /// negra y no con el escritorio congelado.
 fn sleep_display() {
+    key_lights(false);
     asteroid_vm::brightness17::dark_panel();
     for base in ["/sys/class/backlight", "/sys/class/leds"] {
         if let Ok(entries) = std::fs::read_dir(base) {
@@ -671,7 +729,7 @@ fn ensure_block_node(name: &str) -> String {
 /// ¿Está el sistema instalado bajo este directorio?
 fn system_at(dir: &str) -> bool {
     Path::new(dir)
-        .join("android2rust/apps/launcher.apk")
+        .join(if cfg!(feature = "mini") { "android2rust/mini/apps/launcher.apk" } else { "android2rust/apps/launcher.apk" })
         .exists()
 }
 
@@ -914,12 +972,19 @@ fn basic_mounts() {
 /// rendirse y usar el firmware interno: ese era el táctil muerto
 /// los primeros segundos. Aquí se sirve el archivo si está en una
 /// ruta conocida y si no se contesta «no hay» al instante.
+fn asked_firmware(uevent: &str) -> Option<String> {
+    let name = uevent.lines().find_map(|l| l.trim().strip_prefix("FIRMWARE="))?;
+    // Nunca fuera de las carpetas de firmware.
+    (!name.is_empty() && !name.starts_with('/') && !name.split('/').any(|p| p == "..")).then(|| name.to_string())
+}
+
 fn start_firmware_helper() {
     let _ = std::fs::write("/sys/class/firmware/timeout", "2");
     std::thread::Builder::new()
         .name("firmware".into())
         .spawn(|| {
-            const PATHS: [&str; 7] = [
+            const PATHS: [&str; 8] = [
+                "/firmware/q6",
                 "/cache/android2rust/firmware",
                 "/android2rust/firmware",
                 "/vendor/firmware",
@@ -939,7 +1004,10 @@ fn start_firmware_helper() {
                         if !loading.exists() {
                             continue;
                         }
-                        let req = e.file_name().to_string_lossy().replace('!', "/");
+                        // En los núcleos de 2012 la carpeta lleva el nombre del
+                        // aparato (`pil0`) y el del archivo va en `uevent`.
+                        let asked = std::fs::read_to_string(entry.join("uevent")).unwrap_or_default();
+                        let req = asked_firmware(&asked).unwrap_or_else(|| e.file_name().to_string_lossy().replace('!', "/"));
                         let found = PATHS.iter().map(|p| Path::new(p).join(&req)).find(|p| p.is_file());
                         let ms = start.elapsed().as_millis();
                         match found.and_then(|p| std::fs::read(&p).ok().map(|b| (p, b))) {
@@ -1048,7 +1116,7 @@ fn discover_storage() -> Option<String> {
     // PARTNAME. Tabla golden: boot p20, system p22, cache p23
     // (826 MB), data p25. Solo como reserva si no se encontro
     // cache por nombre; el supervisor nostdlib ya la monta.
-    if cache_devs.is_empty() && Path::new("/sys/class/block/mmcblk0p23").exists() {
+    if cfg!(feature = "s3mini") && cache_devs.is_empty() && Path::new("/sys/class/block/mmcblk0p23").exists() {
         cache_devs.push(ensure_block_node("mmcblk0p23"));
     }
     sd_devs.sort();
@@ -1072,7 +1140,10 @@ fn discover_storage() -> Option<String> {
     // se lista en el log para saber qué se ve de verdad.
     let _ = std::fs::create_dir_all("/data");
     let mut data_mounted = is_mounted("/data");
-    if !data_mounted {
+    // En el M7 `/data` es del Android que ya tenía el teléfono: ni se monta.
+    if cfg!(feature = "m7") {
+        log("userdata: es de Android, no se monta");
+    } else if !data_mounted {
         for dev in &userdata_devs {
             if try_mount_keep(dev, "/data", &["f2fs", "ext4"]).is_some() {
                 data_mounted = true;
@@ -1273,6 +1344,18 @@ type Rect = (usize, usize, usize, usize);
 
 fn join(a: Rect, b: Rect) -> Rect { (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)) }
 
+/// Dónde va cada color de verdad. El controlador antiguo de Qualcomm
+/// (`msmfb…`, HTC One M7) declara su RGBA contando desde el otro extremo: rojo
+/// 24, verde 16, azul 8 y opacidad 0, cuando en memoria el rojo es el primer
+/// byte. Tomado al pie de la letra, la opacidad caía en el rojo y todo salía
+/// rojo (v1 del M7, 2026-12-29).
+fn true_colors(id: &str, mut var: FbVarScreeninfo) -> FbVarScreeninfo {
+    if id.starts_with("msmfb") && var.bits_per_pixel == 32 && (var.red.offset, var.green.offset, var.blue.offset) == (24, 16, 8) {
+        (var.red.offset, var.green.offset, var.blue.offset, var.transp.offset) = (0, 8, 16, 24);
+    }
+    var
+}
+
 /// De 0xAARRGGBB a opaco con el rojo en el byte bajo.
 #[inline(always)]
 fn swap_red_blue(p: u32) -> u32 { 0xff00_0000 | (p & 0xff00) | (p >> 16 & 0xff) | (p & 0xff) << 16 }
@@ -1417,6 +1500,11 @@ impl Framebuffer {
                 *libc::__errno_location()
             }));
         }
+        // Lo que se le devuelve al núcleo (`var`) va como él lo dio.
+        let colors = true_colors(&id, var);
+        if colors.red.offset != var.red.offset {
+            log(&format!("colores: el controlador dice rojo {} pero es {}", var.red.offset, colors.red.offset));
+        }
         Ok(Framebuffer {
             file,
             ptr: ptr as *mut u8,
@@ -1425,10 +1513,10 @@ impl Framebuffer {
             height: var.yres as usize,
             stride,
             bpp,
-            red_off: var.red.offset,
-            green_off: var.green.offset,
-            blue_off: var.blue.offset,
-            transp_off: var.transp.offset,
+            red_off: colors.red.offset,
+            green_off: colors.green.offset,
+            blue_off: colors.blue.offset,
+            transp_off: colors.transp.offset,
             transp_len: var.transp.length,
             double: var.yres_virtual >= 2 * var.yres && len >= 2 * need,
             front: if var.yoffset >= var.yres { var.yres as usize } else { 0 },
@@ -1594,6 +1682,14 @@ impl Presenter {
                     drop(guard);
                     state.1.notify_all();
                     if let Some(new) = gpu::take() { motor = Some(new); shown = None; }
+                    // La app va en horizontal y el panel sigue de pie: la GPU lo gira sola.
+                    let side = frame.width == height && frame.width > frame.height;
+                    let other = asteroid_vm::mini_sensors::turn() == 3;
+                    let frame = if side && (motor.is_none() || frame.scene().is_none()) {
+                        let (w, h) = (frame.width, frame.height);
+                        std::sync::Arc::new(asteroid_vm::gui::Framebuffer { width: h, height: w, pixels: upright(&frame.argb(), w, h, other), rec: None })
+                    } else { frame };
+                    let turn = if frame.width == width { 0 } else if other { 3 } else { 1 };
                     let done = if let Some(m) = &mut motor {
                         if shown.as_ref().is_some_and(|old| same_frame(old, &frame)) {
                             None
@@ -1604,11 +1700,23 @@ impl Presenter {
                                 Some(scene) => scene,
                                 None => { wrapped = asteroid_vm::record::Scene::of(&frame); &wrapped }
                             };
-                            match m.show(scene) {
+                            let shown = m.show(scene, turn).and_then(|t| { m.check(turn)?; Ok(t) });
+                            // Si la pantalla no lee lo que dibuja la GPU, lo lleva la CPU.
+                            let shown = if m.seen == Some(false) {
+                                shown.and_then(|t| m.grab().map(|px| (t, px))).map(|(t, px)| {
+                                    let (w, h) = (frame.width, frame.height);
+                                    let px = if w == width { px } else { upright(&px, w, h, other) };
+                                    let (blit, commit) = out(&px, (0, 0, width, height));
+                                    (t.0 + blit, commit)
+                                })
+                            } else { shown };
+                            match shown {
                                 Ok(times) => Some(times),
                                 Err(e) => {
                                     if let Some(m) = motor.take() { m.retire(&e); }
-                                    Some(out(&frame.argb(), (0, 0, width, height)))
+                                    let (w, h) = (frame.width, frame.height);
+                                    let px = if w == width { frame.argb() } else { upright(&frame.argb(), w, h, other).into() };
+                                    Some(out(&px, (0, 0, width, height)))
                                 }
                             }
                         }
@@ -1681,9 +1789,15 @@ impl Presenter {
             let (tx, rx) = std::sync::mpsc::channel();
             self.shared.0.lock().unwrap().grab = Some(tx);
             self.shared.1.notify_all();
-            if let Ok(Some(px)) = rx.recv_timeout(Duration::from_secs(5)) { return px; }
+            if let Ok(Some(px)) = rx.recv_timeout(Duration::from_secs(5)) { return self.standing(px, frame.width); }
         }
-        frame.argb().into_owned()
+        self.standing(frame.argb().into_owned(), frame.width)
+    }
+
+    /// Una captura, de pie como el panel.
+    fn standing(&self, px: Vec<u32>, w: usize) -> Vec<u32> {
+        if w == self.width || w != self.height { return px; }
+        upright(&px, w, px.len() / w, asteroid_vm::mini_sensors::turn() == 3)
     }
 
     fn take_stats(&self) -> PresentStats {
@@ -1777,8 +1891,12 @@ const ABS_MT_POSITION_Y: u16 = 0x36;
 const ABS_MT_TRACKING_ID: u16 = 0x39;
 const BTN_TOUCH: u16 = 0x14a;
 const KEY_BACK: u16 = 158;
+const KEY_VOLUMEDOWN: u16 = 114;
+const KEY_VOLUMEUP: u16 = 115;
 const KEY_MENU: u16 = 139;
 const KEY_HOME: u16 = 172;
+/// El «inicio» de un teclado; así llama el HTC One M7 a su tecla.
+const KEY_HOME_PC: u16 = 102;
 const KEY_POWER: u16 = 116;
 const MAX_SLOTS: usize = 10;
 
@@ -1793,6 +1911,20 @@ fn map_axis(value: i32, min: i32, max: i32, size: usize) -> f32 {
     ((v - min) as f32 * (size - 1) as f32 / (max - min) as f32).round()
 }
 
+/// Teclas pintadas bajo la pantalla que el táctil cuenta como un dedo más
+/// (HTC One M7): atrás a la izquierda e inicio. Un núcleo las pone por debajo
+/// del borde; el de HTC, en el borde mismo y siempre en el mismo sitio, así
+/// que ahí solo vale ese sitio: un dedo de verdad casi nunca cae justo.
+fn key_below(x: i32, y: i32, (x0, x1): (i32, i32), (y0, y1): (i32, i32)) -> Option<TouchEvent> {
+    if x1 <= x0 || y < y1 - (y1 - y0) / 1000 { return None; }
+    let at = (x - x0) * 1000 / (x1 - x0);
+    if y <= y1 + (y1 - y0) / 100 && ![145, 215, 500, 785, 855].iter().any(|k| (at - k).abs() <= 15) { return None; }
+    Some(if at <= 360 { TouchEvent::Back } else { TouchEvent::Home })
+}
+
+/// Inicio mantenido es el menú, que este teléfono no tiene tecla para él.
+const HOLD_FOR_MENU: Duration = Duration::from_millis(500);
+
 #[derive(Clone, Copy, Default)]
 struct Slot {
     tracking_id: i32, // -1 = libre
@@ -1803,6 +1935,8 @@ struct Slot {
     /// publicar al instante daba la coordenada anterior (el
     /// clic caía donde estaba el dedo antes, no donde tocó).
     pending: i32, // 0 nada, 1 down, 2 up
+    /// Inicio pulsado con este dedo, desde cuándo.
+    home_since: Option<std::time::Instant>,
 }
 
 struct Touch {
@@ -1877,6 +2011,49 @@ enum TouchEvent {
     /// siempre (bloqueo), mantener 0,7 s = menú de apagado.
     PowerDown,
     PowerUp,
+    /// Teclas de volumen; la pulsación larga repite.
+    Volume(bool),
+}
+
+impl TouchEvent {
+    /// Del panel, en vertical y de `w` x `h`, a la pantalla girada.
+    fn turn(&mut self, w: usize, h: usize) {
+        let other = asteroid_vm::mini_sensors::turn() == 3;
+        if let TouchEvent::Down(x, y) | TouchEvent::Move(x, y) | TouchEvent::Up(x, y) | TouchEvent::PrimarySwitch(x, y) = self { (*x, *y) = if other { ((h - 1) as f32 - *y, *x) } else { (*y, (w - 1) as f32 - *x) }; }
+    }
+}
+
+/// Lo que mide ahora la pantalla para las apps: la otra forma si están en horizontal.
+fn face(vm: &Vm) -> (usize, usize) { let (w, h) = vm.display_size(); (w as usize, h as usize) }
+
+/// Una imagen en horizontal, puesta de pie en el panel: su borde de arriba
+/// queda a la derecha (o a la izquierda, `other`, si se sujeta al revés).
+/// La hoja que enseña el panel ahora mismo, un píxel de cada dos.
+fn panel_memory() -> Option<asteroid_vm::gui::Framebuffer> {
+    use std::os::unix::fs::FileExt;
+    let f = std::fs::File::open("/dev/graphics/fb0").ok()?;
+    let (mut var, mut fix) = (FbVarScreeninfo::default(), FbFixScreeninfo::default());
+    // SAFETY: las dos estructuras son las del núcleo.
+    unsafe { if libc::ioctl(f.as_raw_fd(), FBIOGET_VSCREENINFO as _, &mut var) != 0 || libc::ioctl(f.as_raw_fd(), FBIOGET_FSCREENINFO as _, &mut fix) != 0 { return None; } }
+    let (w, h, line) = (var.xres as usize / 2, var.yres as usize / 2, fix.line_length as usize);
+    let (mut row, mut pixels) = (vec![0u8; line], Vec::with_capacity(w * h));
+    for y in 0..h {
+        f.read_exact_at(&mut row, ((var.yoffset as usize + y * 2) * line) as u64).ok()?;
+        pixels.extend(row.chunks_exact(8).take(w).map(|p| 0xff00_0000 | (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32));
+    }
+    Some(asteroid_vm::gui::Framebuffer { width: w, height: h, pixels, rec: None })
+}
+
+fn upright(px: &[u32], w: usize, h: usize, other: bool) -> Vec<u32> {
+    let mut out = vec![0u32; w * h];
+    asteroid_vm::pool::in_bands(&mut out, h, |first, rows| {
+        for (n, row) in rows.chunks_mut(h).enumerate() {
+            let x = first + n;
+            if other { for (o, y) in row.iter_mut().zip(0..h) { *o = px[y * w + (w - 1 - x)]; } }
+            else { for (o, y) in row.iter_mut().zip((0..h).rev()) { *o = px[y * w + x]; } }
+        }
+    });
+    out
 }
 
 impl Touch {
@@ -1898,8 +2075,10 @@ impl Touch {
                 has_code(fd, EV_ABS, ABS_MT_POSITION_X) && has_code(fd, EV_ABS, ABS_MT_POSITION_Y);
             let keys = has_code(fd, EV_KEY, KEY_BACK)
                 || has_code(fd, EV_KEY, KEY_HOME)
+                || has_code(fd, EV_KEY, KEY_HOME_PC)
                 || has_code(fd, EV_KEY, KEY_MENU)
                 || has_code(fd, EV_KEY, KEY_POWER)
+                || has_code(fd, EV_KEY, KEY_VOLUMEUP)
                 || has_code(fd, EV_KEY, BTN_TOUCH);
             if !mt && !keys {
                 continue;
@@ -1985,6 +2164,12 @@ impl Touch {
             let slot = self.slots[idx];
             if slot.pending == 1 {
                 self.slots[idx].pending = 0;
+                if let Some(key) = key_below(slot.x, slot.y, (self.min_x, self.max_x), (self.min_y, self.max_y)) {
+                    log_fast(&format!("tecla del táctil: {key:?} en {},{}", slot.x, slot.y));
+                    key_buzz();
+                    if key == TouchEvent::Home { self.slots[idx].home_since = Some(std::time::Instant::now()); } else { out.push(key); }
+                    continue;
+                }
                 if self.primary.is_none() {
                     self.primary = Some(idx);
                     out.push(TouchEvent::Down(
@@ -1994,6 +2179,10 @@ impl Touch {
                 }
             } else if slot.pending == 2 {
                 self.slots[idx].pending = 0;
+                if let Some(since) = self.slots[idx].home_since.take() {
+                    out.push(if since.elapsed() >= HOLD_FOR_MENU { TouchEvent::Menu } else { TouchEvent::Home });
+                    continue;
+                }
                 if self.primary == Some(idx) {
                     out.push(TouchEvent::Up(self.sx(slot.x, fb_w), self.sy(slot.y, fb_h)));
                     // Promover otro dedo que siga apoyado.
@@ -2081,8 +2270,9 @@ impl Touch {
                             }
                         }
                         (EV_KEY, KEY_BACK) if ev.value == 1 => out.push(TouchEvent::Back),
-                        (EV_KEY, KEY_HOME) if ev.value == 1 => out.push(TouchEvent::Home),
+                        (EV_KEY, KEY_HOME | KEY_HOME_PC) if ev.value == 1 => out.push(TouchEvent::Home),
                         (EV_KEY, KEY_MENU) if ev.value == 1 => out.push(TouchEvent::Menu),
+                        (EV_KEY, KEY_VOLUMEUP | KEY_VOLUMEDOWN) => if ev.value != 0 { out.push(TouchEvent::Volume(ev.code == KEY_VOLUMEUP)) },
                         (EV_KEY, KEY_POWER) if ev.value == 1 => out.push(TouchEvent::PowerDown),
                         (EV_KEY, KEY_POWER) if ev.value == 0 => out.push(TouchEvent::PowerUp),
                         (EV_SYN, SYN_REPORT) => self.flush(fb_w, fb_h, &mut out),
@@ -2230,8 +2420,13 @@ fn boot(
     display_h: usize,
 ) -> Result<(Vm, std::sync::mpsc::Receiver<(Apk, PathBuf)>, usize), String> {
     asteroid_apk::set_code_cache(PathBuf::from(DATA_DIR).join("system/codigo"));
-    let apps_dir = PathBuf::from(SYSTEM_DIR).join("apps");
-    let launcher_path = ota::apps(&apps_dir).into_iter().find(|p| apk_name(p) == "launcher.apk").unwrap_or_else(|| apps_dir.join("launcher.apk"));
+    #[cfg(feature = "mini")]
+    mini::prepare();
+    #[cfg(feature = "mini")]
+    let (apps_dir, listed) = (mini::apps(), apks_in(&mini::apps()));
+    #[cfg(not(feature = "mini"))]
+    let (apps_dir, listed) = { let d = PathBuf::from(SYSTEM_DIR).join("apps"); let l = ota::apps(&d); (d, l) };
+    let launcher_path = listed.iter().cloned().into_iter().find(|p| apk_name(p) == "launcher.apk").unwrap_or_else(|| apps_dir.join("launcher.apk"));
     let apk = Apk::open_path(&launcher_path).map_err(|e| {
         format!("abriendo {}: {e}. El paquete del sistema debe estar en {SYSTEM_DIR}/apps/", launcher_path.display())
     })?;
@@ -2260,8 +2455,10 @@ fn boot(
         .map(|a| apk.manifest.qualified(a));
     let widget_providers = apk.widget_providers();
     let (min_sdk, target_sdk) = (apk.manifest.min_sdk, apk.manifest.target_sdk);
-    let mut vm = Vm::new(apk.dex);
+    let mut vm = Vm::new(apk.dex.clone());
     vm.enable_camera();
+    #[cfg(feature = "mini")]
+    mini::enable(&mut vm);
     // Pantalla completa nativa ANTES de instalar/arrancar apps:
     // DisplayMetrics/dimens/inflación con la densidad real
     // (M11 720x1560 @2.0). Sin esto la UI saldría diminuta.
@@ -2295,6 +2492,9 @@ fn boot(
         min_sdk,
         target_sdk,
     });
+    // TouchWiz guarda su escritorio en un proveedor suyo.
+    #[cfg(feature = "mini")]
+    asteroid_apk::install::register_meta(&mut vm, &apk);
     // Runtime del Launcher con su Application del manifiesto
     // (com.android.launcher.LauncherApplication), igual que
     // apk-run: dex None porque ya es el DEX 0 de la VM.
@@ -2332,7 +2532,7 @@ fn boot(
     }
     let mut pending_paths: Vec<PathBuf> = Vec::new();
     {
-        for path in ota::apps(&apps_dir) {
+        for path in listed {
             if path != launcher_path {
                 match Apk::open_metadata_path(&path)
                 {
@@ -2344,6 +2544,7 @@ fn boot(
                             apk_name(&path)
                         ));
                         install_metadata(&mut vm, &other);
+                        if cfg!(feature = "mini") { asteroid_apk::install::register_faces(&mut vm, &other); }
                         pending_paths.push(path);
                     }
                     Err(e) => log(&format!("no se pudo instalar {}: {e}", path.display())),
@@ -2391,7 +2592,11 @@ fn boot(
             }
         }
     }
-    asteroid_apk::install::register_lock_screen(&mut vm);
+    // El Mini trae su propia pantalla de bloqueo y su teclado.
+    if !cfg!(feature = "mini") {
+        asteroid_apk::install::register_lock_screen(&mut vm);
+        asteroid_apk::install::register_keyboard(&mut vm);
+    }
     // Apps que instaló el usuario (instalador de paquetes, Market).
     let installer = asteroid_apk::install::HostPackageInstaller::new(PathBuf::from(DATA_DIR).join("app"));
     for path in installer.installed_apks() {
@@ -2406,6 +2611,10 @@ fn boot(
         }
     }
     vm.set_package_host(Box::new(installer));
+    // TouchWiz mira qué apps hay una sola vez, al arrancar: en el Mini se
+    // registran todas antes, leídas entre todos los núcleos.
+    #[cfg(feature = "mini")]
+    mini::register_all(&mut vm, std::mem::take(&mut pending_paths));
     // Parseo completo (DEX + recursos) fuera del hilo principal.
     let pending_total = pending_paths.len();
     let (tx, rx) = std::sync::mpsc::channel::<(Apk, PathBuf)>();
@@ -2427,7 +2636,7 @@ fn boot(
     // SystemUI de la VM, no un APK de sistema: el port no tiene
     // proceso SystemUI). Atrás/inicio/recientes funcionales; las
     // apps se dibujan encima, la barra reserva su altura.
-    vm.set_nav_bar(true);
+    vm.set_nav_bar(!cfg!(feature = "mini"));
     vm.set_window_title("");
     let describe = |vm: &Vm, e: &asteroid_vm::VmError| match e {
         asteroid_vm::VmError::UncaughtException(h) => {
@@ -2695,8 +2904,30 @@ fn saved_time_zone(data: &[u8]) -> Option<String> {
     (data[at] == 0x12).then(|| String::from_utf8(data.get(at + 2..at + 2 + len)?.to_vec()).ok())?
 }
 
+/// Si el arranque anterior acabó en un pánico del núcleo, lo que escribió al
+/// caer sigue en memoria hasta que se corta la corriente: se guarda.
+fn save_last_kernel_log() {
+    let Some(text) = ["/proc/last_kmsg", "/sys/fs/pstore/console-ramoops"].iter().find_map(|p| std::fs::read(p).ok()).filter(|t| !t.is_empty()) else { return };
+    let text = String::from_utf8_lossy(&text);
+    let signs = ["Kernel panic", "Unable to handle kernel", "Internal error", "Oops", "BUG:", "PC is at", "LR is at", "Out of memory", "EXT4-fs error", "hung_task"];
+    let bad: Vec<&str> = text.lines().filter(|l| signs.iter().any(|s| l.contains(s))).collect();
+    if bad.is_empty() { return; }
+    for l in &bad[bad.len().saturating_sub(12)..] { log(&format!("arranque anterior: {l}")); }
+    let mut from = text.len().saturating_sub(300_000);
+    while !text.is_char_boundary(from) { from += 1; }
+    for dir in [SYSTEM_DIR, "/external_sd"] {
+        if Path::new(dir).is_dir() { let _ = std::fs::write(format!("{dir}/ultimo-nucleo.txt"), &text[from..]); }
+    }
+}
+
+fn ota_relay_root(root: Option<&str>) -> bool {
+    root == Some("/data") || (SUPERVISED && root == Some("/cache"))
+}
+
 fn run() {
     log("asteroid-rust init (PID 1 vivo)");
+    #[cfg(any(feature = "s3mini", feature = "m7"))]
+    log(BUILD_ID);
     basic_mounts();
     start_firmware_helper();
     refresh_mount_cache();
@@ -2705,8 +2936,9 @@ fn run() {
     let mut found_root = discover_storage();
     refresh_mount_cache();
     // Si hay una versión descargada más nueva, sigue ella.
-    if found_root.as_deref() == Some("/data") { ota::relay(); }
+    if ota_relay_root(found_root.as_deref()) { ota::relay(); }
     if std::process::id() == 1 { rescue::install(); }
+    save_last_kernel_log();
     set_local_time();
     enable_zram();
     watch_memory();
@@ -2770,7 +3002,11 @@ impl BootAnimation {
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(BOOT_ANIM_RUN));
         let flag = stop.clone();
         let handle = std::thread::spawn(move || {
-            if let Err(e) = boot_animation_loop(width, height, &flag) {
+            #[cfg(feature = "mini")]
+            let shown = mini::boot_animation(width, height, &flag);
+            #[cfg(not(feature = "mini"))]
+            let shown = boot_animation_loop(width, height, &flag);
+            if let Err(e) = shown {
                 log(&format!("bootanimation no disponible: {e}"));
             }
         });
@@ -2793,7 +3029,8 @@ impl BootAnimation {
 
 /// Secuencia de Raúl v45 «Wake up»: SVG SMIL renderizado a
 /// 139 fotogramas PNG 648x648 (assets/bootanimation/, 2 MB): el 90 %
-/// del ancho del M11, para no escalarlos. Intro de 86 fotogramas a 20 fps una vez (logo sube y
+/// del ancho del M11, para no escalarlos. Intro de 86 fotogramas a 20 fps en el M11
+/// o con objetivo de 24 fps en el S3 mini (logo sube y
 /// entra el texto «asteroid») y luego el ciclo del aura
 /// (53) en bucle. Cada fotograma se decodifica bajo
 /// demanda: decodificar los 139 de golpe
@@ -2817,30 +3054,53 @@ fn boot_end(tick: usize, intro: usize, total: usize) -> usize {
     if tick <= total { total } else { base + (tick - base).div_ceil(cycle) * cycle }
 }
 
-/// Pinta el logo a `lw`x`lh` sobre negro. Los fotogramas ya vienen a la medida
-/// del panel del M11 y pasan tal cual; en otra medida se mezclan los vecinos.
-fn boot_logo(img: &asteroid_vm::png::PngImage, lw: usize, lh: usize, mut put: impl FnMut(usize, usize, u32)) {
+/// Mezcla dos píxeles opacos: `k` de 256 partes del segundo.
+#[inline(always)]
+fn blend(a: u32, b: u32, k: u32) -> u32 {
+    let rb = ((a & 0x00ff_00ff) * (256 - k) + (b & 0x00ff_00ff) * k + 0x0080_0080) >> 8 & 0x00ff_00ff;
+    let g = ((a >> 8 & 0xff) * (256 - k) + (b >> 8 & 0xff) * k + 0x80) & 0xff00;
+    0xff00_0000 | rb | g
+}
+
+/// Pinta el logo a `lw`x`lh` sobre negro, en `frame` (de `width` de ancho) con
+/// la esquina en `x0`, `y0`. Los fotogramas ya vienen a la medida del panel del
+/// M11 y pasan tal cual; en otra medida se mezclan los vecinos, con enteros y
+/// entre todos los núcleos: con decimales y en uno, el M7 daba 2 por segundo.
+fn boot_logo(img: &asteroid_vm::png::PngImage, (lw, lh): (usize, usize), frame: &mut [u32], width: usize, (x0, y0): (usize, usize)) {
+    // Lo transparente se funde con el negro de debajo.
+    let solid = |p: u32| {
+        let a = p >> 24;
+        if a == 255 { return p; }
+        let channel = |shift: u32| ((p >> shift & 255) * a + 127) / 255;
+        0xff00_0000 | channel(16) << 16 | channel(8) << 8 | channel(0)
+    };
     let axis = |n: usize, out: usize, max: usize| {
         let at = ((n as f32 + 0.5) * max as f32 / out as f32 - 0.5).clamp(0.0, (max - 1) as f32);
-        (at as usize, (at as usize + 1).min(max - 1), at.fract())
+        (at as usize, (at as usize + 1).min(max - 1), (at.fract() * 256.0) as u32)
     };
     let same = (img.width, img.height) == (lw, lh);
     let columns: Vec<_> = (0..lw).map(|x| axis(x, lw, img.width)).collect();
-    for y in 0..lh {
-        let (r0, r1, v) = axis(y, lh, img.height);
-        for (x, &(c0, c1, u)) in columns.iter().enumerate() {
-            let at = |r: usize, c: usize| img.pixels[r * img.width + c];
-            if same && at(y, x) >> 24 == 0xff {
-                put(x, y, at(y, x));
+    let wide = |r: usize, out: &mut [u32]| {
+        let row = &img.pixels[r * img.width..(r + 1) * img.width];
+        for (o, &(c0, c1, u)) in out.iter_mut().zip(&columns) { *o = blend(solid(row[c0]), solid(row[c1]), u); }
+    };
+    asteroid_vm::pool::in_bands(&mut frame[y0 * width..(y0 + lh) * width], width, |first, rows| {
+        // Las dos filas de origen, ya ensanchadas: sirven para varias seguidas.
+        let (mut above, mut below) = ((usize::MAX, vec![0; lw]), (usize::MAX, vec![0; lw]));
+        for (n, row) in rows.chunks_mut(width).enumerate() {
+            let (y, out) = (first + n, &mut row[x0..x0 + lw]);
+            if same {
+                for (o, &p) in out.iter_mut().zip(&img.pixels[y * lw..]) { *o = solid(p); }
                 continue;
             }
-            let corners = [(at(r0, c0), (1.0 - u) * (1.0 - v)), (at(r0, c1), u * (1.0 - v)), (at(r1, c0), (1.0 - u) * v), (at(r1, c1), u * v)];
-            let channel = |shift: u32| {
-                corners.iter().map(|(p, k)| ((p >> shift & 0xff) * (p >> 24)) as f32 / 255.0 * k).sum::<f32>().round() as u32
-            };
-            put(x, y, 0xff00_0000 | channel(16) << 16 | channel(8) << 8 | channel(0));
+            let (r0, r1, v) = axis(y, lh, img.height);
+            if below.0 == r0 { std::mem::swap(&mut above, &mut below); }
+            for (have, want) in [(&mut above, r0), (&mut below, r1)] {
+                if have.0 != want { wide(want, &mut have.1); have.0 = want; }
+            }
+            for ((o, &a), &b) in out.iter_mut().zip(&above.1).zip(&below.1) { *o = blend(a, b, v); }
         }
-    }
+    });
 }
 
 fn boot_animation_loop(
@@ -2867,23 +3127,25 @@ fn boot_animation_loop(
     let mut fb = Framebuffer::open()?;
     let mut frame = vec![0xff00_0000u32; width * height];
     fb.blit(&frame);
+    let frame_ms = if width <= 480 { 42 } else { 50 };
     log(&format!(
-        "bootanimation Wake up de Raúl: {} fotogramas a 20 fps (intro {} + bucle aura), logo {lw}x{lh} centrado en {width}x{height} sobre negro",
+        "bootanimation Wake up de Raúl: {} fotogramas, objetivo {} fps (intro {} + bucle aura), logo {lw}x{lh} centrado en {width}x{height} sobre negro",
         BOOT_FRAMES.len(),
+        if width <= 480 { 24 } else { 20 },
         BOOT_INTRO_FRAMES.min(BOOT_FRAMES.len())
     ));
     let start = std::time::Instant::now();
-    let mut last_idx = usize::MAX;
+    let (mut last_idx, mut shown) = (usize::MAX, 0u32);
     let mut end = None;
     loop {
-        let tick = (start.elapsed().as_millis() / 50) as usize;
+        let tick = (start.elapsed().as_millis() / frame_ms) as usize;
         let intro = BOOT_INTRO_FRAMES.min(BOOT_FRAMES.len());
         match stop.load(Ordering::Relaxed) {
             BOOT_ANIM_RUN => {}
             BOOT_ANIM_ABORT => break,
             _ => {
                 if tick >= *end.get_or_insert_with(|| boot_end(tick, intro, BOOT_FRAMES.len())) {
-                    log(&format!("bootanimation completa: {} fotogramas de tiempo", tick));
+                    log(&format!("bootanimation completa: {tick} fotogramas de tiempo, {shown} vistos, {:.1} por segundo", shown as f32 / start.elapsed().as_secs_f32()));
                     break;
                 }
             }
@@ -2891,11 +3153,12 @@ fn boot_animation_loop(
         let idx = boot_frame(tick, intro, BOOT_FRAMES.len());
         if idx != last_idx {
             last_idx = idx;
+            shown += 1;
             let img = asteroid_vm::png::decode_png(BOOT_FRAMES[idx])?;
-            boot_logo(&img, lw, lh, |x, y, c| frame[(y0 + y) * width + x0 + x] = c);
+            boot_logo(&img, (lw, lh), &mut frame, width, (x0, y0));
             fb.blit_rect(&frame, (x0, y0, x0 + lw, y0 + lh));
         }
-        std::thread::sleep(Duration::from_millis(16));
+        std::thread::sleep(Duration::from_millis(if width <= 480 { 8 } else { 16 }));
     }
     Ok(())
 }
@@ -2903,6 +3166,14 @@ fn boot_animation_loop(
 /// Puente ASTEROID por USB (v34): el móvil aparece en Ubuntu como
 /// puerto serie "ASTEROID" y `asteroid-ctl` lo detecta y lo maneja.
 /// Se desactiva creando `/cache/android2rust/puente-off`.
+/// Hay un ordenador al otro lado del cable, no solo un cargador.
+#[cfg(feature = "mini")]
+fn usb_computer() -> bool {
+    ["/sys/class/android_usb/android0/state", "/sys/devices/platform/android_usb/state"].iter().filter_map(|f| std::fs::read_to_string(f).ok()).next().map_or_else(
+        || ["usb/online", "pc_port/online"].iter().any(|f| std::fs::read_to_string(format!("/sys/class/power_supply/{f}")).is_ok_and(|v| v.trim() == "1")),
+        |s| s.trim() == "CONFIGURED")
+}
+
 fn start_bridge() -> Option<asteroid_bridge::Bridge> {
     for off in ["/data/android2rust/puente-off", "/cache/android2rust/puente-off", "/android2rust/puente-off"] {
         if Path::new(off).exists() {
@@ -3053,7 +3324,8 @@ fn serve_boot_error(bridge: &asteroid_bridge::Bridge, error: &str, px: &[u32], w
     while let Some(inc) = bridge.try_recv() {
         let response = match &inc.request {
             Request::Hello => Response::text(format!(
-                "sistema: ASTEROID asteroid-rust\ndispositivo: galaxy-m11\npantalla: {width}x{height}\nestado: ARRANQUE FALLIDO: {error}\n{}",
+                "sistema: ASTEROID asteroid-rust\ndispositivo: {}\npantalla: {width}x{height}\nestado: ARRANQUE FALLIDO: {error}\n{}",
+                asteroid_ota::DEVICE,
                 asteroid_bridge::sys::proc_report()
             )),
             Request::Screenshot => Response::png(width, height, px.to_vec()),
@@ -3117,25 +3389,53 @@ fn recover_anr(vm: &mut Vm) -> bool {
     true
 }
 
+/// Banco: con un número en `/android2rust/a-recovery`, a esos segundos vuelve
+/// solo a TWRP, donde se leen los registros. Vale para un arranque.
+fn back_to_recovery() {
+    const ASKED: &str = "/android2rust/a-recovery";
+    let Some(wait) = std::fs::read_to_string(ASKED).ok().and_then(|t| t.trim().parse::<u64>().ok()) else { return };
+    if std::fs::remove_file(ASKED).is_err() { return; }
+    std::thread::spawn(move || { std::thread::sleep(Duration::from_secs(wait.clamp(10, 600))); system_reboot("recovery"); });
+}
+
+/// Banco: `/android2rust/prueba-dedo`, una orden por línea con los milisegundos
+/// desde ahora delante (`app`, `casa`, `toca`, `desliza`). Una vez.
+fn finger_script() -> std::collections::VecDeque<(std::time::Instant, String)> {
+    const FILE: &str = "/android2rust/prueba-dedo";
+    let Ok(text) = std::fs::read_to_string(FILE) else { return Default::default() };
+    if std::fs::remove_file(FILE).is_err() { return Default::default(); }
+    let now = std::time::Instant::now();
+    text.lines().filter_map(|l| { let (ms, order) = l.trim().split_once(' ')?; Some((now + Duration::from_millis(ms.parse().ok()?), order.to_string())) }).collect()
+}
+
 fn run_launcher(mut fb: Framebuffer) {
+    back_to_recovery();
     let boot_instant = std::time::Instant::now();
     let heartbeat = supervise(open_watchdog());
     marker("04-cargando-launcher");
     let mut cpu = cpu::Cpu::start(Path::new("/sys/devices/system/cpu"), &log);
+    cpu.hurry();
+    cpu.step();
     // Arrancar también merece ir a tope.
     restaurar_hora();
     let mut touch = Touch::open();
+    // La versión Mini la lleva en Ajustes: hasta saberlo, apagada.
+    if cfg!(feature = "mini") { asteroid_bridge::server::allow(false); }
     let bridge = start_bridge();
     // Bootanimation Froyo mientras boot() termina de arrancar;
     // acaba entera y se espera (join) antes de pintar escritorio;
     // si boot() falla se corta y sale el error.
+    #[cfg(feature = "mini")]
+    sound_m7::start();
     let mut bootanim = BootAnimation::start(fb.width, fb.height);
-    let boot_result = boot(fb.width, fb.height);
+    let boot_result = boot(fb.width / mini::SCALE, fb.height / mini::SCALE);
     bootanim.stop(if boot_result.is_ok() && !rescue::relaunched() { BOOT_ANIM_FINISH } else { BOOT_ANIM_ABORT });
     let (mut vm, pending_rx, pending_total) = match boot_result {
         Ok(triple) => triple,
         Err(e) => {
             marker("ERROR-arranque-launcher");
+            // Sin sistema no hay Ajustes: que se pueda averiguar qué pasa.
+            asteroid_bridge::server::allow(true);
             log_sync(&format!("ERROR arranque: {e}"));
             diagnostics();
             let px = error_framebuffer(&e, fb.width, fb.height);
@@ -3158,22 +3458,34 @@ fn run_launcher(mut fb: Framebuffer) {
     // sistema con testigo, como en el PC. Sin esto doInBackground
     // corría dentro del bucle de la interfaz (Market 2 bloqueaba
     // todo 8 s al pulsar Continuar). La Vm ya no se mueve de aquí.
+    #[cfg(feature = "mini")]
+    vm.allow_rotation();
     vm.enable_threads();
     log("hilos Java reales activados: AsyncTask/Thread fuera del hilo de la interfaz");
     // Sonda de cámara v42: en fondo y con retraso para no competir
     // con el arranque interactivo. Solo lectura del vendor.
+    #[cfg(feature = "mini")]
+    phones::start();
+    #[cfg(not(feature = "mini"))]
     std::thread::spawn(|| {
         std::thread::sleep(Duration::from_secs(5));
         camera_hal::start();
     });
     marker("06-launcher-arrancado");
-    ota::start();
+    // Las actualizaciones del M7 son de la otra versión.
+    if !cfg!(feature = "mini") { ota::start(); }
+    if cfg!(feature = "mini") && !rescue::relaunched() { vm.lock_screen(); }
     // Desde aquí la pantalla es del hilo que presenta.
     unsafe impl Send for Framebuffer {}
     let fb = {
-        let (width, height) = (fb.width, fb.height);
+        let (width, height) = (fb.width / mini::SCALE, fb.height / mini::SCALE);
         let mut panel = fb;
-        Presenter::start(width, height, move |pixels, rect| panel.blit_rect(pixels, rect))
+        let mut big = if mini::SCALE > 1 { vec![0xff00_0000u32; panel.width * panel.height] } else { Vec::new() };
+        Presenter::start(width, height, move |pixels, rect| {
+            if mini::SCALE == 1 { return panel.blit_rect(pixels, rect); }
+            let rect = mini::double(pixels, width, rect, &mut big);
+            panel.blit_rect(&big, rect)
+        })
     };
     let mut pending_registered = 0usize;
     let mut pending_apps: Vec<(Apk, PathBuf)> = Vec::new();
@@ -3229,13 +3541,14 @@ fn run_launcher(mut fb: Framebuffer) {
         Input,
         Launch(String, String),
     }
+    let mut finger = finger_script();
     let mut injected: std::collections::VecDeque<(std::time::Instant, TouchEvent)> =
         std::collections::VecDeque::new();
     let mut waiting: Vec<(asteroid_bridge::Incoming, std::time::Instant, u64, BridgeWait)> = Vec::new();
     let mut last_pass = std::time::Instant::now();
     let mut power_down_at: Option<std::time::Instant> = None;
     log(&format!(
-        "loop v{}: la GPU dibuja toda la interfaz, banco de pruebas por USB, dibujo repartido entre los núcleos, Wi-Fi con su pantalla, controladores de sonido, pantalla con doble búfer, carga de apps en calma, launcher de Android 17, Ajustes y WhatsApp 2.27.1.71 instalados, bootanimation Wake up,  codigo nativo real (enlazador ELF/bionic/JNI, WhatsApp onCreate en host), SystemUI 17, perfil moderno, renombre Asteroid + mountsuper bajo demanda, iconos a densidad nativa, Navegador y Cámara de Android 4.0 (AOSP), pantalla de bloqueo real de Android 2.2 (pestañas), multitarea al cambiar de app, hilos Java reales (AsyncTask fuera de la interfaz), firmware al instante (táctil sin esperar 60 s), dmesg/cat por USB, menú de apagado (power mantenido, recovery), ANR en 8 s en vez de reinicio, red: fallo inmediato sin conexión y DNS con plazo, muestreo de cuelgues por USB, puente USB ASTEROID (asteroid-ctl), botón menú clásico, recientes con inicio mantenido, recursos gráficos vectoriales/nine-patch, arranque interactivo, runtimes en fondo, presupuesto por frame, arrastre tirador cajón, bootanimation fondo negro, estabilidad (sin precarga, multitarea acotada), render nativo {}x{} densidad {}, poll táctil sin sleep fijo, scroll con inercia, barra navegación blanca, batería real",
+        "loop v{}: banco de pruebas por USB, dibujo repartido entre los núcleos, Wi-Fi con su pantalla, controladores de sonido, pantalla con doble búfer, carga de apps en calma, launcher de Android 17, Ajustes y WhatsApp 2.27.1.71 instalados, bootanimation Wake up,  codigo nativo real (enlazador ELF/bionic/JNI, WhatsApp onCreate en host), SystemUI 17, perfil moderno, renombre Asteroid + mountsuper bajo demanda, iconos a densidad nativa, Navegador y Cámara de Android 4.0 (AOSP), pantalla de bloqueo real de Android 2.2 (pestañas), multitarea al cambiar de app, hilos Java reales (AsyncTask fuera de la interfaz), firmware al instante (táctil sin esperar 60 s), dmesg/cat por USB, menú de apagado (power mantenido, recovery), ANR en 8 s en vez de reinicio, red: fallo inmediato sin conexión y DNS con plazo, muestreo de cuelgues por USB, puente USB ASTEROID (asteroid-ctl), botón menú clásico, recientes con inicio mantenido, recursos gráficos vectoriales/nine-patch, arranque interactivo, runtimes en fondo, presupuesto por frame, arrastre tirador cajón, bootanimation fondo negro, estabilidad (sin precarga, multitarea acotada), render nativo {}x{} densidad {}, poll táctil sin sleep fijo, scroll con inercia, barra navegación blanca, batería real",
         version!(),
         fb.width,
         fb.height,
@@ -3263,9 +3576,10 @@ fn run_launcher(mut fb: Framebuffer) {
                         state.battery_percent = percent;
                         state.charging = charging;
                         state.battery_unknown = false;
+                        let raw = |n: &str| std::fs::read_to_string(format!("/sys/class/power_supply/battery/{n}")).map_or("?".into(), |s| s.trim().to_string());
                         log(&format!(
-                            "batería real: {percent}%{}",
-                            if charging { " cargando" } else { "" }
+                            "batería real: {percent}%{} (núcleo: {} %, {}, {} µV)",
+                            if charging { " cargando" } else { "" }, raw("capacity"), raw("status"), raw("voltage_now")
                         ));
                     }
                     None => {
@@ -3275,6 +3589,13 @@ fn run_launcher(mut fb: Framebuffer) {
                     }
                 }
                 vm.set_status_bar_state(state);
+                if vm.take_buzz() { key_buzz(); }
+            }
+            #[cfg(feature = "mini")]
+            {
+                let on = vm.usb_debugging();
+                asteroid_bridge::server::allow(on);
+                vm.usb_host(on && usb_computer());
             }
         }
         // ANR: la app atascada ya ha sido parada; vuelta al Launcher.
@@ -3411,7 +3732,7 @@ fn run_launcher(mut fb: Framebuffer) {
                     Request::Errors(n) => inc.reply(Response::text(bridge_log(Some(&vm), n, true))),
                     other => {
                         let info = asteroid_bridge::vmq::HostInfo {
-                            device: "galaxy-m11",
+                            device: asteroid_ota::DEVICE,
                             width: fb.width,
                             height: fb.height,
                             density: density_for_width(fb.width),
@@ -3446,8 +3767,55 @@ fn run_launcher(mut fb: Framebuffer) {
             }
         }
         let mut events = touch.poll(fb.width, fb.height);
+        // Con la app en horizontal, el dedo también.
+        if { let (w, h) = face(&vm); w > h } != (fb.width > fb.height) { for e in &mut events { e.turn(fb.width, fb.height); } }
         {
             let now = std::time::Instant::now();
+            while finger.front().is_some_and(|(t, _)| *t <= std::time::Instant::now()) {
+                let Some((_, line)) = finger.pop_front() else { break };
+                log_sync(&format!("prueba: {line}"));
+                let words: Vec<&str> = line.split_whitespace().collect();
+                let n = |i: usize| words.get(i).and_then(|w| w.parse::<f32>().ok()).unwrap_or(0.0);
+                let now = std::time::Instant::now();
+                match words[0] {
+                    "app" => if let Err(e) = vm.launch_package(words.get(1).copied().unwrap_or("")) { log_sync(&format!("prueba: {e:?}")); },
+                    "casa" => { let _ = vm.press_home(); }
+                    "atras" => { let what = vm.press_back(); log_sync(&format!("prueba: {what:?}")); }
+                    // Lo que hay de verdad en la pantalla y las órdenes que lo pintaron.
+                    "foto" => {
+                        let name = words.get(1).unwrap_or(&"x").to_string();
+                        let px = asteroid_vm::unlocked(|| fb.capture());
+                        let img = asteroid_vm::gui::Framebuffer { width: fb.width, height: px.len() / fb.width, pixels: px, rec: None };
+                        let _ = std::fs::write(format!("/android2rust/foto-{name}.png"), img.to_png());
+                        if let Some(scene) = fb.last().as_ref().and_then(|f| f.scene()) {
+                            let mut wire = Vec::new();
+                            let _ = asteroid_vm::record::Wire::default().frame(scene, &mut wire).and_then(|_| std::fs::write(format!("/android2rust/foto-{name}.escena"), wire));
+                        }
+                    }
+                    "apagado" => vm.open_power_menu(),
+                    // Lo que tiene el panel en su memoria, a la mitad de tamaño.
+                    "panel" => {
+                        let name = words.get(1).unwrap_or(&"x").to_string();
+                        if let Some(img) = asteroid_vm::unlocked(panel_memory) { let _ = std::fs::write(format!("/android2rust/panel-{name}.png"), img.to_png()); }
+                    }
+                    "perfil" => {
+                        let (ms, name) = (n(1) as u64, words.get(2).unwrap_or(&"x").to_string());
+                        std::thread::spawn(move || { let _ = std::fs::write(format!("/android2rust/perfil-{name}.txt"), asteroid_vm::profiler::run(Duration::from_millis(ms))); });
+                    }
+                    "toca" => injected.extend([(now, TouchEvent::Down(n(1), n(2))), (now + Duration::from_millis(60), TouchEvent::Up(n(1), n(2)))]),
+                    // x0 y0 x1 y1 milisegundos
+                    "desliza" => {
+                        let steps = (n(5) / 8.0).max(2.0) as u32;
+                        injected.push_back((now, TouchEvent::Down(n(1), n(2))));
+                        for k in 1..=steps {
+                            let t = k as f32 / steps as f32;
+                            injected.push_back((now + Duration::from_millis(8 * k as u64), TouchEvent::Move(n(1) + (n(3) - n(1)) * t, n(2) + (n(4) - n(2)) * t)));
+                        }
+                        injected.push_back((now + Duration::from_millis(8 * steps as u64 + 8), TouchEvent::Up(n(3), n(4))));
+                    }
+                    _ => {}
+                }
+            }
             while let Some(&(t, ev)) = injected.front() {
                 if t > now {
                     break;
@@ -3456,6 +3824,8 @@ fn run_launcher(mut fb: Framebuffer) {
                 events.push(ev);
             }
         }
+        if !events.is_empty() || press.is_some() { cpu.hurry(); }
+        cpu.step();
         // Power: corto = bloqueo de siempre; mantenido = menú.
         let events: Vec<TouchEvent> = {
             let mut out = Vec::with_capacity(events.len());
@@ -3492,7 +3862,7 @@ fn run_launcher(mut fb: Framebuffer) {
             log("llamada: pantalla abierta");
             if screen == Screen::Off {
                 wake_display();
-                if let Some(frame) = vm.render_gui(fb.width, fb.height) {
+                if let Some(frame) = { let (w, h) = face(&vm); vm.render_gui(w, h) } {
                     fb.show(std::sync::Arc::new(frame));
                     fb.flush();
                 }
@@ -3513,6 +3883,8 @@ fn run_launcher(mut fb: Framebuffer) {
         }
         cpu.screen(screen != Screen::Off);
         vm.screen_lit(screen != Screen::Off);
+        #[cfg(feature = "mini")]
+        phones::screen(screen != Screen::Off);
         if events.iter().any(|e| matches!(e, TouchEvent::Down(..))) { vm.dismiss_charging(); }
         if !events.is_empty() { last_touch = std::time::Instant::now(); }
         for ev in events {
@@ -3522,6 +3894,11 @@ fn run_launcher(mut fb: Framebuffer) {
             // pantalla apagada o bloqueada ningún toque llega a
             // las apps.
             match (screen, ev) {
+                // Con la pantalla encendida, también bloqueada.
+                (_, TouchEvent::Volume(up)) => {
+                    if screen != Screen::Off && cfg!(feature = "mini") { log_fast(&vm.volume_key(up)); }
+                    continue;
+                }
                 (_, TouchEvent::Power) => {
                     if drawer_dragging {
                         if let Some((px, py)) = press {
@@ -3545,7 +3922,7 @@ fn run_launcher(mut fb: Framebuffer) {
                             wake_display();
                             // Ya estaba abierta: solo falta pintarla.
                             vm.lock_screen();
-                            if let Some(frame) = vm.render_gui(fb.width, fb.height) {
+                            if let Some(frame) = { let (w, h) = face(&vm); vm.render_gui(w, h) } {
                                 fb.show(std::sync::Arc::new(frame));
                                 fb.flush();
                             }
@@ -3588,6 +3965,12 @@ fn run_launcher(mut fb: Framebuffer) {
                 (Screen::On, _) => {}
             }
             match ev {
+                TouchEvent::Down(x, y) => vm.keyboard_touch(0, x as i32, y as i32),
+                TouchEvent::Move(x, y) => vm.keyboard_touch(1, x as i32, y as i32),
+                TouchEvent::Up(..) | TouchEvent::PrimarySwitch(..) => vm.keyboard_touch(2, 0, 0),
+                _ => {}
+            }
+            match ev {
                 TouchEvent::Down(x, y) if vm.nav_touch_down(x as i32, y as i32) => {
                     // Barra de navegación: toque al soltar; Inicio
                     // mantenido abre las apps recientes.
@@ -3618,7 +4001,7 @@ fn run_launcher(mut fb: Framebuffer) {
                     }
                 }
                 TouchEvent::Move(x,y) if nav_held => { nav_end=(x,y); }
-                TouchEvent::Down(x,y) if x < 24.0*density_for_width(fb.width) && y>status_h && y<nav_top && !vm.recents_open() => {
+                TouchEvent::Down(x,y) if !cfg!(feature = "mini") && x < 24.0*density_for_width(fb.width) && y>status_h && y<nav_top && !vm.recents_open() => {
                     edge_start=Some((x,y));
                     press=None;
                 }
@@ -3763,6 +4146,7 @@ fn run_launcher(mut fb: Framebuffer) {
                     vm.app_drag(2, (0, 0), last.0 as i32, last.1 as i32);
                 }
                 TouchEvent::Up(x, y) => {
+                    vm.mini_finger_up();
                     if let Some((px, py)) = press.take() {
                         if drawer_dragging {
                             // Soltar el tirador: el cajón se asienta
@@ -3813,6 +4197,8 @@ fn run_launcher(mut fb: Framebuffer) {
                                 let _ = vm.press_home();
                                 Ok(None)
                             }) {
+                                // Dónde se teclea diría lo que se escribe.
+                                Ok(Some(what)) if what.starts_with("teclado") => log("teclado"),
                                 Ok(Some(what)) => {
                                     log(&format!("click ({cx},{cy}) desde ({px:.0},{py:.0}) hasta ({x:.0},{y:.0}): {what}"))
                                 }
@@ -3850,7 +4236,7 @@ fn run_launcher(mut fb: Framebuffer) {
                     Err(e) => log_fast(&format!("menú bloqueado: {e:?}")),
                 },
                 // Interceptado arriba, nunca llega aquí.
-                TouchEvent::Power | TouchEvent::PowerDown | TouchEvent::PowerUp => {}
+                TouchEvent::Power | TouchEvent::PowerDown | TouchEvent::PowerUp | TouchEvent::Volume(_) => {}
             }
         }
         if let Some(action) = vm.take_power_action() {
@@ -3901,7 +4287,7 @@ fn run_launcher(mut fb: Framebuffer) {
         }
         let t_render = std::time::Instant::now();
         let rendered = match std::panic::catch_unwind(
-            std::panic::AssertUnwindSafe(|| vm.render_gui_if_needed(fb.width, fb.height)),
+            std::panic::AssertUnwindSafe(|| { let (w, h) = face(&vm); vm.render_gui_if_needed(w, h) }),
         ) {
             Ok(r) => r,
             Err(_) => {
@@ -3918,6 +4304,7 @@ fn run_launcher(mut fb: Framebuffer) {
                 diag_shown = false;
                 idle_streak = 0;
                 stat_render_ms += render_ms;
+                cpu.drew();
                 stat_drawn += 1;
                 fb.show(frame);
                 frames += 1;
@@ -4011,6 +4398,8 @@ fn run_launcher(mut fb: Framebuffer) {
             timeout_ms.min(8)
         };
         let loop_ms = loop_start.elapsed().as_millis();
+        // Una app que se abre o piensa: también se está esperando.
+        if loop_ms > 60 && boot_instant.elapsed() > Duration::from_secs(1) { cpu.hurry(); }
         if loop_ms > 2_000 {
             log(&format!(
                 "vuelta lenta: {loop_ms} ms (posible app/red bloqueando; timeouts acotados en v26)"
@@ -4042,8 +4431,12 @@ fn first_signal() {
 /// Prueba en seco fuera del móvil (el mismo binario, sin pantalla ni
 /// montajes): `A2R_PRUEBA="esperar 5;abrir com.x;tocar 10 20;foto f.png"`.
 /// El sistema tiene que estar en /android2rust.
+fn heartbeat_idle(vm: &mut Vm) { vm.idle(Duration::from_millis(8)); }
+
 fn dry_run(script: &str) {
-    let (w, h) = (720, 1560);
+    // `A2R_PANTALLA=480x800`: el tamaño del S3 mini.
+    let (w, h) = std::env::var("A2R_PANTALLA").ok()
+        .and_then(|s| { let (w, h) = s.split_once('x')?; Some((w.parse().ok()?, h.parse().ok()?)) }).unwrap_or((720, 1560));
     set_local_time();
     let start = std::time::Instant::now();
     let (mut vm, rx, total) = match boot(w, h) {
@@ -4054,7 +4447,7 @@ fn dry_run(script: &str) {
         }
     };
     vm.enable_threads();
-    ota::start();
+    if std::env::var_os("A2R_BANCO").is_some() { vm.set_data_dir(PathBuf::from("/tmp/pruebas/datos")); } else { ota::start(); }
     let mem = || std::fs::read_to_string("/proc/self/status").ok()
         .and_then(|s| Some(s.lines().find(|l| l.starts_with("VmRSS"))?.split_whitespace().nth(1)?.parse::<u64>().ok()? / 1024))
         .unwrap_or(0);
@@ -4149,6 +4542,42 @@ fn dry_run(script: &str) {
                 }
                 Ok(format!("bloqueado={}", vm.is_locked()))
             }
+            // `medir casa|lista|cortina X0 Y0 X1 Y1 [VUELTAS]`: el dedo va y
+            // vuelve, y dice lo que cuesta cada fotograma.
+            "medir" => {
+                let (x0, y0, x1, y1) = (number(2), number(3), number(4), number(5));
+                let mut times = Vec::new();
+                // Con `A2R_PERFIL=fichero`, qué código gasta el tiempo.
+                let profile = std::env::var("A2R_PERFIL").ok().map(|file| {
+                    let time = Duration::from_millis(number(6).max(2) as u64 * 500);
+                    std::thread::spawn(move || { let _ = std::fs::write(file, asteroid_vm::profiler::run(time)); })
+                });
+                for round in 0..number(6).max(2) {
+                    let ((ax, ay), (bx, by)) = if round % 2 == 0 { ((x0, y0), (x1, y1)) } else { ((x1, y1), (x0, y0)) };
+                    let mut y = ay;
+                    match words[1] { "casa" => { vm.home_touch(0, ax, ay); } "cortina" => { vm.shade_touch(0, ax, ay); } _ => vm.touch_began() }
+                    for i in 1..=30 {
+                        let (nx, ny) = (ax + (bx - ax) * i / 30, ay + (by - ay) * i / 30);
+                        let one = std::time::Instant::now();
+                        match words[1] { "casa" => { vm.home_touch(1, nx, ny); } "cortina" => { vm.shade_touch(1, nx, ny); } _ => { vm.scroll_at(ax, ay, y - ny); } }
+                        y = ny;
+                        if matches!(vm.render_gui_if_needed(w, h), asteroid_vm::FrameState::Drawn(_)) { times.push(one.elapsed().as_secs_f64() * 1000.0); }
+                    }
+                    match words[1] { "casa" => { vm.home_touch(2, bx, by); } "cortina" => { vm.shade_touch(2, bx, by); } _ => {} }
+                    let until = std::time::Instant::now() + Duration::from_millis(500);
+                    while std::time::Instant::now() < until {
+                        let one = std::time::Instant::now();
+                        if matches!(vm.render_gui_if_needed(w, h), asteroid_vm::FrameState::Drawn(_)) { times.push(one.elapsed().as_secs_f64() * 1000.0); }
+                        heartbeat_idle(&mut vm);
+                    }
+                }
+                if let Some(p) = profile { let _ = p.join(); }
+                times.sort_by(f64::total_cmp);
+                Ok(if times.is_empty() { "sin fotogramas".into() } else {
+                    format!("{} fotogramas, medio {:.1} ms, mediana {:.1}, p95 {:.1}, peor {:.1}", times.len(), times.iter().sum::<f64>() / times.len() as f64,
+                        times[times.len() / 2], times[times.len() * 95 / 100], times[times.len() - 1])
+                })
+            }
             // Qué vistas hay, dónde y cuáles se pueden tocar.
             "arbol" => {
                 println!("{}", vm.view_tree());
@@ -4193,6 +4622,8 @@ fn dry_run(script: &str) {
                 }
             }
             // Una caída de verdad, para ver que el sistema se levanta solo.
+            // La antena de verdad, como en el arranque.
+            "antena" => { std::thread::spawn(wifi::start); Ok("encendiendo".into()) }
             "caer" => { unsafe { libc::raise(libc::SIGTRAP) }; Ok("sigue vivo".into()) }
             other => Err(format!("orden desconocida: {other}")),
         };
@@ -4202,8 +4633,24 @@ fn dry_run(script: &str) {
 }
 
 fn main() {
+    // `--prueba 480x800 GUION FICHERO`: lo mismo que A2R_PRUEBA, para mandarlo
+    // al teléfono con `asteroid-ctl run` y medir allí sin instalar nada.
+    let args: Vec<String> = std::env::args().collect();
+    // Toby pide las páginas a un `curl`: el del teléfono es este programa.
+    #[cfg(feature = "mini")]
+    if args.first().is_some_and(|a| a.rsplit('/').next() == Some("curl")) {
+        std::process::exit(asteroid_vm::curl::main(&args[1..]));
+    }
+    if args.get(1).is_some_and(|a| a == "--prueba") {
+        std::env::set_var("A2R_BANCO", "1");
+        std::env::set_var("A2R_PANTALLA", args.get(2).map_or("480x800", |s| s));
+        std::env::set_var("A2R_PRUEBA", args.get(3).map_or(String::new(), |s| s.replace('_', " ").replace('+', ";")));
+        if args.get(4).is_some_and(|a| a == "fases") { std::env::set_var("A2_PROFILE", "1"); }
+        else if let Some(f) = args.get(4) { std::env::set_var("A2R_PERFIL", f); }
+    }
     if std::process::id() != 1 || std::env::var_os("A2R_PRUEBA").is_some() {
-        if std::env::var_os("A2R_PRUEBA").is_some() { ota::relay(); camera::rehearse(); }
+        // En el banco no se tocan las versiones instaladas ni los datos.
+        if std::env::var_os("A2R_PRUEBA").is_some() && std::env::var_os("A2R_BANCO").is_none() { ota::relay(); camera::rehearse(); }
         if let Ok(script) = std::env::var("A2R_PRUEBA") {
             if std::process::id() == 1 { rescue::install(); }
             let _ = std::thread::Builder::new()
@@ -4260,17 +4707,93 @@ mod tests {
     use super::{boot_end, boot_frame, dirty_rect, map_axis, read_battery_in, saved_time_zone};
 
     #[test]
+    fn ota_relay_uses_the_right_storage() {
+        assert!(super::ota_relay_root(Some("/data")));
+        assert_eq!(super::ota_relay_root(Some("/cache")), super::SUPERVISED);
+        assert!(!super::ota_relay_root(Some("/external_sd")));
+    }
+
+    #[cfg(any(feature = "s3mini", feature = "m7"))]
+    #[test]
+    fn ota_version_matches_the_binary_marker() {
+        let phone = if cfg!(feature = "m7") { "M7" } else { "S3MINI" };
+        assert_eq!(super::BUILD_ID.split(" ").next(), Some(&*format!("ASTEROID_{phone}_VERSION={}", super::version!())));
+    }
+
+    #[test]
+    fn old_qualcomm_screens_count_colours_backwards() {
+        let with = |r, g, b, a| {
+            let mut v = super::FbVarScreeninfo { bits_per_pixel: 32, ..Default::default() };
+            (v.red.offset, v.green.offset, v.blue.offset, v.transp.offset) = (r, g, b, a);
+            v
+        };
+        let read = |id, v| { let v = super::true_colors(id, v); (v.red.offset, v.green.offset, v.blue.offset, v.transp.offset) };
+        assert_eq!(read("msmfb44_90301", with(24, 16, 8, 0)), (0, 8, 16, 24));
+        assert_eq!(read("msmfb44_90301", with(16, 8, 0, 24)), (16, 8, 0, 24));
+        assert_eq!(read("mdssfb_80000", with(24, 16, 8, 0)), (24, 16, 8, 0), "otros controladores, como digan");
+    }
+
+    #[test]
+    fn keys_drawn_below_the_screen() {
+        use super::TouchEvent;
+        // Medidas del táctil del M7: 1620x2880 para 1080x1920; teclas a 2010.
+        let key = |x: i32, y: i32| super::key_below(x * 3 / 2, y * 3 / 2, (0, 1620), (0, 2880));
+        assert_eq!(key(157, 2010), Some(TouchEvent::Back));
+        assert_eq!(key(540, 2010), Some(TouchEvent::Home));
+        assert_eq!(key(923, 2010), Some(TouchEvent::Home));
+        assert_eq!(key(540, 1910), None);
+        // El núcleo de HTC: en el borde, y siempre en el mismo sitio.
+        let edge = |x: i32| super::key_below(x * 3, 2880, (0, 1620), (0, 2880));
+        assert_eq!(edge(116), Some(TouchEvent::Back));
+        assert_eq!(edge(270), Some(TouchEvent::Home));
+        assert_eq!(edge(200), None, "un dedo en el borde sigue siendo pantalla");
+    }
+
+    #[test]
+    fn firmware_by_the_name_the_kernel_asks() {
+        assert_eq!(super::asked_firmware("MAJOR=1\nFIRMWARE=q6.mdt\nTIMEOUT=2\n").as_deref(), Some("q6.mdt"));
+        assert_eq!(super::asked_firmware("FIRMWARE=../../etc/x"), None);
+        assert_eq!(super::asked_firmware("DRIVER=pil"), None);
+    }
+
+    #[test]
     fn the_boot_logo_is_drawn_smooth_and_at_the_panel_size() {
         let first = asteroid_vm::png::decode_png(super::BOOT_FRAMES[100]).unwrap();
         assert_eq!((first.width, first.height), (648, 648), "el 90 % de los 720 del panel");
         let mut out = vec![0; 648 * 648];
-        super::boot_logo(&first, 648, 648, |x, y, c| out[y * 648 + x] = c);
+        super::boot_logo(&first, (648, 648), &mut out, 648, (0, 0));
         assert!(out == first.pixels, "a su medida no se toca ningún píxel");
         // En otra medida, un escalón se convierte en tonos intermedios.
         let step = asteroid_vm::png::PngImage { width: 2, height: 1, pixels: vec![0xff00_0000, 0xffff_ffff], nine_patch: None };
         let mut row = vec![0; 8];
-        super::boot_logo(&step, 8, 1, |x, _, c| row[x] = c & 0xff);
+        super::boot_logo(&step, (8, 1), &mut row, 8, (0, 0));
+        row.iter_mut().for_each(|c| *c &= 0xff);
         assert!(row.windows(2).all(|w| w[0] <= w[1]) && row.iter().any(|&c| c > 0x20 && c < 0xe0), "{row:x?}");
+    }
+
+    /// Lo mismo que la cuenta exacta, con decimales, a la medida del HTC One M7.
+    #[test]
+    fn the_enlarged_boot_logo_matches_the_exact_sum() {
+        let img = asteroid_vm::png::decode_png(super::BOOT_FRAMES[100]).unwrap();
+        let (lw, width) = (972usize, 1000usize);
+        let mut out = vec![1; width * (lw + 5)];
+        let started = std::time::Instant::now();
+        super::boot_logo(&img, (lw, lw), &mut out, width, (20, 5));
+        println!("logo ampliado en {:?}", started.elapsed());
+        assert!(out[..5 * width].iter().all(|&p| p == 1) && out[5 * width + 19] == 1 && out[5 * width + 20 + lw] == 1, "fuera del logo no se toca");
+        let axis = |n: usize| {
+            let at = ((n as f32 + 0.5) * 648.0 / lw as f32 - 0.5).clamp(0.0, 647.0);
+            (at as usize, (at as usize + 1).min(647), at.fract())
+        };
+        for (x, y) in (0..lw * lw).step_by(97).map(|i| (i % lw, i / lw)) {
+            let ((c0, c1, u), (r0, r1, v)) = (axis(x), axis(y));
+            for shift in [0, 8, 16] {
+                let at = |r: usize, c: usize| (img.pixels[r * 648 + c] >> shift & 255) as f32;
+                let exact = (at(r0, c0) * (1.0 - u) + at(r0, c1) * u) * (1.0 - v) + (at(r1, c0) * (1.0 - u) + at(r1, c1) * u) * v;
+                let got = (out[(5 + y) * width + 20 + x] >> shift & 255) as f32;
+                assert!((exact - got).abs() <= 3.0, "{x},{y}: {got} y debía ser {exact}");
+            }
+        }
     }
 
     #[test]
@@ -4366,6 +4889,17 @@ mod tests {
         std::fs::write(bat.join("capacity"), "999
 ").unwrap();
         assert_eq!(read_battery_in(&root), None);
+        std::fs::write(bat.join("capacity"), "104").unwrap();
+        assert_eq!(read_battery_in(&root), Some((100, false)), "recién cargada");
+        std::fs::remove_file(bat.join("capacity")).unwrap();
+        std::fs::write(bat.join("charge_now"), "900").unwrap();
+        std::fs::write(bat.join("charge_full"), "2000").unwrap();
+        assert_eq!(read_battery_in(&root), Some((45, false)), "sin porcentaje");
+        // Unos auriculares no son la batería del teléfono.
+        let other = root.join("auriculares");
+        std::fs::create_dir_all(&other).unwrap();
+        for (k, v) in [("type", "Battery"), ("scope", "Device"), ("capacity", "7")] { std::fs::write(other.join(k), v).unwrap(); }
+        assert_eq!(read_battery_in(&root), Some((45, false)));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

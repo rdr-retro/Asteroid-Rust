@@ -6,7 +6,7 @@ use crate::{Vm, VmError};
 
 type Reply = Option<Result<Outcome, VmError>>;
 const OBJ: &str = "Ljava/lang/Object;";
-const RULES: [&str; 22] = [
+pub(crate) const RULES: [&str; 22] = [
     "layout_toLeftOf", "layout_toRightOf", "layout_above", "layout_below", "layout_alignBaseline",
     "layout_alignLeft", "layout_alignTop", "layout_alignRight", "layout_alignBottom",
     "layout_alignParentLeft", "layout_alignParentTop", "layout_alignParentRight", "layout_alignParentBottom",

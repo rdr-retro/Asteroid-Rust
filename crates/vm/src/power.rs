@@ -26,7 +26,10 @@ impl Vm {
     /// Avisa al conectar el cargador, no al arrancar ya conectado.
     pub(crate) fn note_power(&mut self, old: gui::StatusBarState) {
         let new = self.status_state;
+        if (old.battery_percent, old.charging, old.battery_unknown) != (new.battery_percent, new.charging, new.battery_unknown) { self.battery_news = true; }
         let known = std::mem::replace(&mut self.power_known, true) && !old.battery_unknown;
+        // La animación grande es de la otra versión.
+        if self.mini.on { return self.mini_power(old, known); }
         if new.charging && !new.battery_unknown {
             match self.charge_anim.as_mut() {
                 Some(anim) if old.charging => anim.level = new.battery_percent.min(100),
@@ -66,8 +69,11 @@ impl Vm {
 
     /// Pone el menú de apagado encima de lo que se acaba de dibujar.
     pub(crate) fn overlay_power(&mut self, out: FrameState) -> FrameState {
+        if self.power_panel.is_none() { return out; }
+        let rows = if gui::mini() { self.power_rows() } else { Default::default() };
         let Some(panel) = self.power_panel.as_mut() else { return out };
         if !self.power_menu { panel.leave(); }
+        if gui::mini() && panel.rows != rows { panel.rows = rows; panel.redo(); }
         match out {
             FrameState::Drawn(fb) => panel.set_base(fb),
             FrameState::Unchanged if panel.base.is_none() || !panel.moving() => return out,

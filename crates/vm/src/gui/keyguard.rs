@@ -27,6 +27,8 @@ pub enum KeyguardEvent {
     /// Nada que hacer fuera de la pantalla de bloqueo.
     None,
     Unlock,
+    /// Quitar o poner el sonido, sin desbloquear (Galaxy Mini).
+    Sound,
     /// Toque en la tarjeta de esa notificación: desbloquear y abrirla.
     Open(usize),
 }
@@ -48,6 +50,8 @@ pub struct Keyguard {
     /// Desplazamiento con el que se soltó y cuándo.
     spring: Option<(i32, Instant)>,
     hint: Option<Instant>,
+    /// Los tiradores del Galaxy Mini.
+    pub(crate) slide: super::mini_lock::Slide,
 }
 
 impl Keyguard {
@@ -74,6 +78,7 @@ impl Keyguard {
 
     /// Toque sobre la pantalla de bloqueo (fase 0 bajar, 1 mover, 2 soltar).
     pub fn touch(&mut self, phase: u8, x: i32, y: i32, width: i32, height: i32, cards: usize) -> KeyguardEvent {
+        if super::mini() { return self.slide.touch(phase, x, y, width, height); }
         match phase {
             0 => {
                 self.spring = None;
@@ -654,6 +659,7 @@ mod tests {
 
     fn card(title: &str) -> LockCard {
         let item = NotificationItem {
+            icon: None,
             app_label: "Mensajes".into(), title: title.into(), text: "Nos vemos a las ocho".into(),
             ticker: String::new(), when_label: "02:11".into(), ongoing: false,
         };

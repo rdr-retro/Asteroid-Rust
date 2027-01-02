@@ -40,7 +40,7 @@ impl Vm {
 
     /// Servicios que atienden un Intent: (paquete, descriptor).
     fn matching_services(&self, intent: u32, flags: u32) -> Vec<(String, String)> {
-        if self.api_profile != ApiProfile::Android17 { return Vec::new(); }
+        if self.api_profile != ApiProfile::Android17 && !self.mini.on { return Vec::new(); }
         let get = |name: &str| {
             let h = self.obj_field(intent, INTENT, name, "Ljava/lang/String;");
             self.string_value(h).unwrap_or("").to_string()
@@ -52,7 +52,7 @@ impl Vm {
         let mut out = Vec::new();
         for pkg in self.packages_by_space() {
             let rt = &self.package_runtimes[pkg];
-            if rt.profile != self.api_profile || (!package.is_empty() && *pkg != package) { continue; }
+            if (rt.profile != self.api_profile && !self.mini.on) || (!package.is_empty() && *pkg != package) { continue; }
             for s in &rt.services {
                 let hit = if component.is_empty() { s.actions.contains(&action) } else { s.descriptor == component };
                 let st = self.service_state(pkg, &s.descriptor);

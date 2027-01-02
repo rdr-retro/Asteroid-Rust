@@ -197,6 +197,8 @@ pub struct ActivityInfo {
     pub icon: Option<u32>,
     /// android:theme style resource id, if declared.
     pub theme: Option<u32>,
+    /// android:configChanges (ActivityInfo.CONFIG_*).
+    pub config_changes: Option<i32>,
     /// android:screenOrientation (ActivityInfo.SCREEN_ORIENTATION_*).
     pub orientation: Option<i32>,
     pub is_launcher: bool,
@@ -407,6 +409,7 @@ fn parse_manifest(root: &Element, pool: &StringPool) -> Result<Manifest, ApkErro
                             .intent_categories
                             .iter()
                             .any(|c| c == "android.intent.category.LAUNCHER");
+                    info.config_changes = act.attr("configChanges").and_then(|a| a.as_int());
                     info.orientation = act.attr("screenOrientation").and_then(|a| a.as_int());
                     info.meta_values = parse_meta(act, pool);
                     m.activities.push(info);
@@ -622,7 +625,7 @@ impl Apk {
         // Una app solo nativa (hasCode="false") no lleva DEX.
         let native_only = entries.iter().any(|e| e.name.starts_with("lib/") && e.name.ends_with(".so"));
         let dex_entry = match find("classes.dex") {
-            None if !native_only => return Err(ApkError::MissingEntry("classes.dex")),
+            None if !native_only && parse_dex => return Err(ApkError::MissingEntry("classes.dex")),
             e => e,
         };
         let dex_size = dex_entry.map_or(0, |e| e.size);
@@ -673,6 +676,11 @@ impl Apk {
 
     pub fn open_path(path: &std::path::Path) -> Result<Apk, ApkError> {
         Self::open_inner(file_bytes(path).map_err(ApkError::Io)?, true, codecache::CodeCache::for_apk(path))
+    }
+
+    /// Solo los recursos: un `framework-res.apk` no trae código.
+    pub fn open_resources(path: &std::path::Path) -> Result<Apk, ApkError> {
+        Self::open_inner(file_bytes(path).map_err(ApkError::Io)?, false, None)
     }
 
     /// Extract any entry by name (layout, drawable, asset...).

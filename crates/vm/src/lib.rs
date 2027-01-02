@@ -307,6 +307,8 @@ mod dialogs17;
 mod layoutwatch17;
 mod photos17;
 pub(crate) mod pictures17;
+/// Un JPEG: ancho, alto y píxeles.
+pub fn decode_jpeg(bytes: &[u8]) -> Option<(usize, usize, Vec<u32>)> { pictures17::decode(bytes, 1, false).map(|p| (p.image.width, p.image.height, p.image.pixels)) }
 mod animators17;
 mod intent_xml;
 pub mod profiler;
@@ -314,8 +316,34 @@ pub mod power;
 mod screen;
 pub use lock::{DIALER_PACKAGE, LOCK_PACKAGE};
 mod home;
+mod mini;
+mod film;
+mod bc_fast;
+mod mini_battery;
+mod mini_recorder;
+mod mini_movie;
+mod mini_sounds;
+mod vorbis;
+mod mini_tasks;
+mod mini_usb;
+pub mod mini_camera;
+pub mod mini_sensors;
+mod gles1;
+mod gles2;
+mod mini_egl;
+mod mini_livepick;
+mod mini_live;
+mod mini_glide;
+mod mini_widgets;
+mod mini_bars;
+mod mini_dialog;
+mod mini_volume;
+mod mini_small;
+mod mini_wifi;
+pub mod sound;
 pub use home::{follows_system_theme, HOME_PACKAGE, BROWSER_PACKAGE};
 mod sysapps;
+mod keyboard17;
 pub mod spaces;
 pub mod web17;
 pub(crate) mod web;
@@ -396,7 +424,7 @@ pub struct LaunchRecord {
     pub started: std::time::Instant,
 }
 pub use profile::ApiProfile;
-#[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 mod gpu;
 pub mod gui;
 pub mod inflate;
@@ -425,6 +453,7 @@ pub(crate) fn profile_turn() -> std::sync::MutexGuard<'static, ()> {
 mod cpu_abi;
 mod dom;
 mod message_format;
+pub mod curl;
 pub mod http;
 mod java17;
 mod velocity;
@@ -794,6 +823,13 @@ pub(crate) struct MediaPlayerState {
 thread_local! { static TRACE_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
 #[derive(Clone, Copy)]
+struct ViewTraits { draw: Option<&'static str>, layout: bool, size: bool, measure: bool, scroll: bool, app_measure: bool }
+
+/// Un lienzo que empieza `top` filas más abajo de la imagen en la que pinta.
+struct ScreenCanvas { canvas: u32, bitmap: u32, top: i32, height: usize, paper: gui::Paper, mixed: bool }
+
+/// Arrastre del cajón de Android 2.
+#[derive(Clone, Copy)]
 struct DrawerDrag {
     owner: u32,
     grab: i32,
@@ -881,6 +917,16 @@ pub struct Vm {
     /// seconds on the M11.
     /// Por cada DEX, el primero de su app (ver spaces.rs).
     dex_groups: Vec<usize>,
+    /// El lienzo que es la propia pantalla (`paper_under`).
+    screen_canvas: Option<ScreenCanvas>,
+    /// Lo que ha dejado pintado en ella una vista, y cuál.
+    screen_drawn: Option<(u32, gui::GuiImage)>,
+    /// Clases que borran o mezclan de otra manera: necesitan lienzo aparte.
+    own_canvas_only: object::FxMap<String, ()>,
+    /// Respuestas de `class_is`: (generación, clase, buscada, sí o no).
+    class_is_cache: std::cell::RefCell<Vec<(u64, Box<str>, Box<str>, bool)>>,
+    /// Lo que redefine cada clase de vista (`view_traits`).
+    view_traits_cache: std::cell::RefCell<(Option<(u64, ApiProfile)>, object::FxMap<String, ViewTraits>)>,
     method_cache: std::cell::RefCell<object::FxMap<u64, Vec<((String, String, String), Option<(String, MethodInfo)>)>>>,
     /// DEX-declared interfaces by class (is_instance / default methods).
     dex_interfaces: object::FxMap<String, Vec<String>>,
@@ -987,6 +1033,8 @@ pub struct Vm {
     status_state: gui::StatusBarState,
     /// Ya se sabe si el cargador está puesto (ver power.rs).
     power_known: bool,
+    /// Hay que contarles la batería a las apps que escuchan.
+    battery_news: bool,
     charge_anim: Option<gui::ChargeAnim>,
     /// El menú de apagado en pantalla; sigue un momento al cerrarse.
     power_panel: Option<gui::PowerPanel>,
@@ -1025,11 +1073,13 @@ pub struct Vm {
     /// La app de bloqueo mientras se ve (ver lock.rs).
     lock_app: Option<lock::LockApp>,
     lock_app_broken: bool,
+    keyboard_app: keyboard17::KeyboardApp,
     /// Llamada que ya se ha enseñado.
     call_seen: Option<(u8, phone::CallState)>,
     ongoing_call: Option<calls17::Ongoing>,
     /// Vista del launcher que tiene el dedo, y si le falta saber el tema.
     home_target: u32,
+    mini: mini::Mini,
     /// Vista que lleva el dedo arrastrado y las que tiene por encima.
     drag_target: (u32, Vec<u32>),
     /// Vistas a las que se ha pedido no quitar el dedo durante este gesto.
@@ -1044,6 +1094,8 @@ pub struct Vm {
     home_theme_changed: bool,
     /// App tocada en el launcher cuyo código aún se está cargando.
     launch_when_ready: Option<String>,
+    /// A quien elige los recursos: la pantalla mide ahora esto, en dp.
+    pub screen_changed: Option<fn(u16, u16)>,
     /// Nombre en español de las apps que lo traen (paquete -> nombre).
     pub(crate) labels_es: HashMap<String, String>,
     lock_pending: Vec<lock::PendingStart>,
@@ -1054,6 +1106,17 @@ pub struct Vm {
     pub(crate) hidden_dialogs: Vec<ActiveDialog>,
     /// Diálogos con contenido propio (`dialogs17`).
     pub(crate) windows: Vec<dialogs17::Window>,
+    /// Tras la próxima colocación, enseñar el campo en el que se escribe.
+    pub(crate) mini_show_focus: bool,
+    volume_panel: mini_volume::Panel,
+    /// Apps puestas o quitadas que TouchWiz aún no sabe: aviso y paquete.
+    pub(crate) mini_news: Vec<(String, String)>,
+    /// El otro juego de clases del Mini: el de Android 2.2 o el de las apps nuevas.
+    pub(crate) mini_classes: Option<classmap::ClassMap>,
+    /// Diálogos que ha cerrado otro hilo, y si es cancelarlos: los cierra este.
+    pub(crate) mini_closing: Vec<(u32, bool)>,
+    /// Diálogos (y su contenido) pedidos con la pantalla aún sin montar.
+    pub(crate) mini_opening: Vec<(u32, u32)>,
     /// Vistas con `OnLayoutChangeListener`.
     pub(crate) layout_watch: Vec<u32>,
     /// Animadores en marcha: cuándo empezaron y cuánto duran (ms).
@@ -1168,6 +1231,10 @@ pub struct Vm {
     local_roots: Vec<u32>,
     /// Modificadores y anotaciones de clases de app ya consultadas.
     /// Ficheros abiertos por `RandomAccessFile`.
+    bc: bc_fast::Ready,
+    /// Clase, declarante y `compare` del último comparador usado.
+    comparator: Option<std::sync::Arc<(String, String, MethodInfo)>>,
+    bar_looks: HashMap<[u32; 6], std::sync::Arc<mini_bars::Look>>,
     raf_files: HashMap<u32, std::fs::File>,
     /// Movimientos seguidos por cada `VelocityTracker`.
     velocity: HashMap<u32, velocity::Tracker>,
@@ -1197,7 +1264,7 @@ pub struct Vm {
     decor_view: u32,
     content_frame: u32,
     /// Views already dispatched onAttachedToWindow (modern profile).
-    attached_views: std::collections::HashSet<u32>,
+    attached_views: std::collections::HashSet<u32, object::FxBuild>,
     /// Choreographer frame callbacks: (due, callback handle).
     frame_callbacks: Vec<(std::time::Instant, u32)>,
     /// Framework methods auto-registered from DEX refs (Android 17).
@@ -1205,8 +1272,10 @@ pub struct Vm {
     /// Singleton LayoutInflater (AppCompat installs its factory here).
     layout_inflater_object: u32,
     /// Real bitmap pixels behind Bitmap handles (Canvas raster).
-    #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
+    #[cfg(target_os = "linux")]
     gl_surfaces: HashMap<u32, gpu::Surface>,
+    /// El GL de la vista que está dibujando (para GLUtils).
+    gl_current: u32,
     pub(crate) bitmaps: HashMap<u32, gui::GuiImage>,
     /// Reusable Java handles only. Pixel storage and Canvas state are
     /// detached after every custom draw, including failed callbacks.
@@ -1428,6 +1497,11 @@ impl Vm {
             pending_trace: None,
             framework_log: Vec::new(),
             dex_groups: Vec::new(),
+            screen_canvas: None,
+            screen_drawn: None,
+            own_canvas_only: Default::default(),
+            class_is_cache: Default::default(),
+            view_traits_cache: Default::default(),
             method_cache: Default::default(),
             dex_interfaces: Default::default(),
             parked_tasks: Vec::new(),
@@ -1473,6 +1547,7 @@ impl Vm {
             owner_ids: Vec::new(),
             status_state: gui::StatusBarState::default(),
             power_known: false,
+            battery_news: false,
             charge_anim: None,
             power_panel: None,
             notifications: Vec::new(),
@@ -1492,9 +1567,11 @@ impl Vm {
             keyguard_key: 0,
             lock_app: None,
             lock_app_broken: false,
+            keyboard_app: Default::default(),
             call_seen: None,
             ongoing_call: None,
             home_target: 0,
+            mini: Default::default(),
             drag_target: Default::default(),
             drag_kept: Default::default(),
             gestures: Default::default(),
@@ -1504,9 +1581,16 @@ impl Vm {
             touch_down_at: 0,
             home_theme_changed: false,
             launch_when_ready: None,
+            screen_changed: None,
             labels_es: HashMap::new(),
             lock_pending: Vec::new(),
             recent_tasks: Vec::new(),
+            mini_show_focus: false,
+            volume_panel: Default::default(),
+            mini_news: vec![],
+            mini_classes: None,
+            mini_closing: vec![],
+            mini_opening: vec![],
             active_dialog: None,
             hidden_dialogs: Vec::new(),
             windows: Vec::new(),
@@ -1561,6 +1645,9 @@ impl Vm {
             last_gc_bytes: 0,
             local_roots: Vec::new(),
             class_meta: HashMap::new(),
+            bc: Default::default(),
+            comparator: None,
+            bar_looks: Default::default(),
             raf_files: HashMap::new(),
             velocity: HashMap::new(),
             #[cfg(feature = "tls")]
@@ -1580,8 +1667,9 @@ impl Vm {
             frame_callbacks: Vec::new(),
             modern_auto_methods: HashSet::new(),
             layout_inflater_object: 0,
-            #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
+            #[cfg(target_os = "linux")]
             gl_surfaces: HashMap::new(),
+            gl_current: 0,
             bitmaps: HashMap::new(),
             draw_handles: None,
             canvas_targets: HashMap::new(),
@@ -1744,6 +1832,7 @@ impl Vm {
             (helpers, classes)
         });
         self.classes.reserve(names.iter().map(|n| n.1.len()).sum());
+        let mut crypto: Vec<String> = Vec::new();
         for (i, (dex, (helpers, classes))) in dexes.iter().zip(names).enumerate() {
             for t in &helpers { self.register_collect_helper(t); }
             for (n, descriptor) in classes.into_iter().enumerate() {
@@ -1757,15 +1846,18 @@ impl Vm {
                             self.dex_interfaces.entry(descriptor).or_insert(c.interfaces);
                         }
                     }
-                    self.load_statics(dex, n);
+                    self.load_statics_of(dex, n, true);
                     continue;
                 }
                 // El resto se monta al usarla (como ClassLinker::DefineClass).
                 let ready = self.initialized.contains(&descriptor).then(|| descriptor.clone());
+                if bc_fast::ours(&descriptor) { crypto.push(descriptor.clone()); }
                 self.classes.insert_lazy(descriptor, dex, n, first + i);
                 if let Some(d) = ready { self.ensure_statics(&d); }
             }
         }
+        // Antes de saber qué versión es, se apuntan: ver `mini_after_system`.
+        if self.mini.on { for c in crypto { self.bc_patch(&c); } } else { self.bc.later.extend(crypto); }
     }
 
     /// Interfaces que declara una clase de app en su DEX.
@@ -1783,11 +1875,16 @@ impl Vm {
         }
     }
 
-    fn load_statics(&mut self, dex: &Arc<DexFile>, n: usize) {
+    fn load_statics(&mut self, dex: &Arc<DexFile>, n: usize) { self.load_statics_of(dex, n, false); }
+
+    /// `shadow`: la clase ya la trae el motor; en el Mini solo se añaden las
+    /// constantes que él no tenga (un campo a null taparía `Boolean.TYPE`).
+    fn load_statics_of(&mut self, dex: &Arc<DexFile>, n: usize, shadow: bool) {
+        let keep = shadow && self.mini();
         let Ok(cdef) = dex.peek_class(n, false) else { return };
         let Some(cd) = &cdef.class_data else { return };
         for ef in &cd.static_fields {
-            if let Some(f) = dex.peek_field(ef.field_index) {
+            if let Some(f) = dex.peek_field(ef.field_index).filter(|_| !keep) {
                 self.statics.entry((cdef.class_descriptor.clone(), f.name, f.field_type)).or_insert(0);
             }
         }
@@ -1796,6 +1893,7 @@ impl Vm {
         for (ef, value) in cd.static_fields.iter().zip(cdef.static_values.iter()) {
             let Some(f) = dex.peek_field(ef.field_index) else { continue };
             let key = (cdef.class_descriptor.clone(), f.name.clone(), f.field_type.clone());
+            if keep && (matches!(value, EncodedValue::Null) || self.statics.contains_key(&key)) { continue; }
             match value {
                 EncodedValue::Int(v) => {
                     self.statics.insert(key.clone(), *v as u32);
@@ -1907,6 +2005,11 @@ impl Vm {
         // monitor keys, and all object fields/array elements/kinds.
         for o in &mut self.heap { o.marked = false; }
         let mut roots: Vec<u32> = Vec::new();
+        roots.extend(self.mini_camera_root());
+        roots.extend(self.mini.sensors.roots());
+        roots.extend(self.mini.movies.iter().flat_map(|m| m.roots()).filter(|h| *h != 0));
+        roots.extend(self.mini.recorder.roots().into_iter().filter(|h| *h != 0));
+        if self.mini_battery_root() != 0 { roots.push(self.mini_battery_root()); }
         roots.extend(self.statics.values().copied());
         // statics_wide not object refs
         roots.extend(self.class_objects.values().copied());
@@ -2004,6 +2107,8 @@ impl Vm {
             roots.extend(d.button_listeners.iter().map(|(_, h)| *h));
         }
         roots.extend(self.windows.iter().map(|w| w.dialog));
+        roots.extend(self.mini_closing.iter().map(|d| d.0));
+        roots.extend(self.mini_opening.iter().flat_map(|d| [d.0, d.1]));
         if let Some(m) = &self.active_menu {
             roots.push(m.activity);
             roots.extend(m.item_handles.iter().copied());
@@ -2028,6 +2133,7 @@ impl Vm {
         if let Some((canvas, bitmap)) = self.draw_handles {
             roots.extend([canvas, bitmap]);
         }
+        if self.keyboard_app.board != 0 { roots.push(self.keyboard_app.board); }
         // A canvas keeps its target bitmap alive (edge, not a root
         // of the canvas itself). Side tables of graphics objects are
         // purged with their owners after marking.
@@ -2220,7 +2326,7 @@ impl Vm {
                 self.regions.retain(|h, _| live(h));
             }
         }
-        #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
+        #[cfg(target_os = "linux")]
         self.gl_surfaces.retain(|gl, _| self.heap.get((*gl - 1) as usize).is_some_and(|o| o.marked));
         // Sweep: we cannot compact because handles are indices. Null out unmarked slots.
         let reuse = !conservative;
@@ -2787,7 +2893,7 @@ impl Vm {
 
     /// Foreground activity descriptor, if the stack is known.
     fn tree_has_unattached_views(&self) -> bool {
-        fn any(node: &gui::ViewNode, seen: &std::collections::HashSet<u32>) -> bool {
+        fn any(node: &gui::ViewNode, seen: &std::collections::HashSet<u32, object::FxBuild>) -> bool {
             (node.handle != 0 && !seen.contains(&node.handle))
                 || node.children.iter().any(|c| any(c, seen))
         }
@@ -2941,6 +3047,7 @@ impl Vm {
     pub fn resize_display(&mut self, width: i32, height: i32) {
         if (width, height) == (self.display_width, self.display_height) { return; }
         self.set_display(width, height, self.density);
+        if let Some(f) = self.screen_changed { f((width as f32 / self.density) as u16, (height as f32 / self.density) as u16); }
         // Restos del tamaño anterior.
         self.drawer_canvas = None;
         self.drawer_drag = None;
@@ -2999,6 +3106,14 @@ impl Vm {
         if self.api_profile == profile {
             return format!("perfil {} ya activo", profile.label());
         }
+        // En el Mini, las clases de Android 2.2 se guardan aparte: las de las
+        // versiones nuevas no se les ponen encima.
+        if self.mini() && (self.api_profile == ApiProfile::Android2) != (profile == ApiProfile::Android2) {
+            match self.mini_classes.take() {
+                Some(mut other) => { self.classes.exchange(&mut other); self.mini_classes = Some(other); }
+                None => self.mini_classes = Some(self.classes.clone()),
+            }
+        }
         self.api_profile = profile;
         gui::set_modern(profile == ApiProfile::Android17);
         if profile != ApiProfile::Android2 {
@@ -3011,6 +3126,7 @@ impl Vm {
             self.register_android17_framework();
         }
         self.apply_profile_identity();
+        if self.mini() { self.mini_identity(); }
         self.method_cache.borrow_mut().clear();
         self.force_render = true;
         let msg = format!(
@@ -3230,7 +3346,8 @@ impl Vm {
     /// no se puede abrir, la que dibuja el sistema.
     pub fn lock_screen(&mut self) {
         if !self.is_locked() {
-            if !self.open_lock_app() {
+            self.mini_lock_sound(true);
+            if self.mini() || !self.open_lock_app() {
                 self.keyguard = Some(gui::Keyguard::new());
                 self.keyguard_key = 0;
             }
@@ -3261,7 +3378,9 @@ impl Vm {
         let kg = self.keyguard.as_mut()?;
         let event = kg.touch(phase, x, y, w, h, self.notifications.len());
         if event == gui::KeyguardEvent::None { return None; }
+        if event == gui::KeyguardEvent::Sound { return Some(self.toggle_qs_tile(3)); }
         self.keyguard = None;
+        self.mini_lock_sound(false);
         self.force_render = true;
         self.last_frame_fingerprint = None;
         self.log_framework("pantalla de bloqueo: desbloqueado".into());
@@ -3451,18 +3570,23 @@ impl Vm {
             for w in &mut words { mix(h, u64::from_le_bytes(w.try_into().unwrap())); }
             for b in words.remainder() { mix(h, *b as u64); }
         }
-        fn mix_img(h: &mut u64, img: &Option<gui::GuiImage>) {
+        fn mix_img(h: &mut u64, img: &Option<gui::GuiImage>, dirty: bool) {
             match img {
                 None => mix(h, 0),
                 Some(img) => {
                     mix(h, img.width as u64);
                     mix(h, img.height as u64);
                     mix(h, img.nine_patch as u64);
+                    // Dentro de un fotograma basta con saber si es otra imagen;
+                    // si alguien pinta encima, lo ve el fotograma siguiente.
+                    if !dirty { return mix(h, img.pixels.as_ptr() as u64); }
+                    // 128 puntos: en una memoria lenta cada uno es una espera, y
+                    // quien repinta su imagen además lo pide con invalidate().
                     // Sampled checksum: full hash of a wallpaper-
                     // sized bitmap would cost more than it saves; only
                     // tiny icons are hashed fully.
                     // Paso impar: que no caiga siempre en las mismas columnas.
-                    let step = if img.pixels.len() <= 1024 { 1 } else { (img.pixels.len() / 1024) | 1 };
+                    let step = if img.pixels.len() <= 128 { 1 } else { (img.pixels.len() / 128) | 1 };
                     let mut lanes = [0u64; 4];
                     if step == 1 {
                         // Un icono: dos píxeles por vuelta en cada carril.
@@ -3489,7 +3613,8 @@ impl Vm {
             }
         }
         fn walk(h: &mut u64, node: &gui::ViewNode, dirty: bool) {
-            mix_str(h, &node.class);
+            // Una vista con objeto Java es siempre de la misma clase.
+            if node.handle == 0 { mix_str(h, &node.class); }
             for v in [
                 node.id, node.visibility, node.layout_width, node.layout_height,
                 node.gravity, node.layout_gravity, node.min_width, node.min_height,
@@ -3499,13 +3624,13 @@ impl Vm {
                 node.divider_height, node.scale_type, node.compound_padding,
                 node.cell_x, node.cell_y, node.cell_span_x, node.cell_span_y,
                 node.selection_start, node.selection_end,
-            ] { mix(h, v as i64 as u64); }
-            for v in node.padding.iter().chain(node.margin.iter()) { mix(h, *v as i64 as u64); }
-            for b in [node.enabled, node.clickable, node.bold, node.orientation_vertical,
-                      node.focused, node.pressed, node.selected, node.checked,
-                      node.single_line, node.manual_bounds, node.custom_on_draw] {
-                mix(h, b as u64);
+            ].chunks(2).chain(node.padding.chunks(2)).chain(node.margin.chunks(2)) {
+                mix(h, v[0] as u32 as u64 | (v.get(1).copied().unwrap_or(0) as u32 as u64) << 32);
             }
+            mix(h, [node.enabled, node.clickable, node.bold, node.orientation_vertical,
+                    node.focused, node.pressed, node.selected, node.checked,
+                    node.single_line, node.manual_bounds, node.custom_on_draw]
+                .iter().fold(1, |all, b| all << 1 | *b as u64));
             if node.manual_bounds {
                 for v in [node.bounds.0, node.bounds.1, node.bounds.2, node.bounds.3] {
                     mix(h, v as i64 as u64);
@@ -3531,14 +3656,14 @@ impl Vm {
                       node.anim_sy, node.anim_rotate_deg] {
                 mix(h, v.to_bits() as u64);
             }
-            mix_img(h, &node.background_image);
-            mix_img(h, &node.src_image);
-            mix_img(h, &node.surface_image);
+            mix_img(h, &node.background_image, dirty);
+            mix_img(h, &node.src_image, dirty);
+            mix_img(h, &node.surface_image, dirty);
             if let Some(l) = &node.live {
                 mix(h, l.frame as u64 + 1);
                 for v in l.matrix { mix(h, v.to_bits() as u64); }
             }
-            for img in &node.compound_drawables { mix_img(h, img); }
+            for img in &node.compound_drawables { mix_img(h, img, dirty); }
             mix(h, node.children.len() as u64);
             for child in &node.children { walk(h, child, dirty); }
         }
@@ -3599,9 +3724,9 @@ impl Vm {
     /// vez al empezar el gesto; abierta del todo ni se ve. `None`: que lo
     /// haga el camino general.
     fn shade_frame(&mut self, width: usize, height: usize, app: u64, print: u64, locked: bool) -> Option<FrameState> {
-        if self.shade_base_pass { return None; }
+        if self.shade_base_pass || gui::mini() { return None; }
         if self.shade_fraction <= 0.001 || !self.status_bar || locked || self.recents_open || self.power_menu
-            || self.active_dialog.is_some() || self.active_menu.is_some() || self.search_dialog.is_some() || self.keyboard_open()
+            || self.active_dialog.is_some() || self.active_menu.is_some() || self.search_dialog.is_some() || self.keyboard_open() || self.keyboard_moving()
             || self.transition.is_some() || self.overlay_since.is_some() || gui::software_dim() || !liquid::shade_glass_on()
             || !self.shade_glass.prepare(width, height, self.density)
         {
@@ -3658,6 +3783,20 @@ impl Vm {
         }
     }
 
+    /// Memoria de un fotograma que ya no mira nadie.
+    fn spare_pixels(&mut self) -> Vec<u32> {
+        self.old_frames.iter().position(|f| Arc::strong_count(f) == 1)
+            .and_then(|i| Arc::into_inner(self.old_frames.swap_remove(i))).map_or_else(Vec::new, |f| f.pixels)
+    }
+
+    /// `fb` pasa a ser lo que hay en pantalla.
+    fn show_frame(&mut self, fb: Arc<gui::Framebuffer>) {
+        if let Some(old) = self.last_frame.replace(fb) {
+            if self.old_frames.len() == 4 { self.old_frames.remove(0); }
+            self.old_frames.push(old);
+        }
+    }
+
     fn tree_has_dirty_rect(&self) -> bool {
         fn walk(node: &gui::ViewNode) -> bool {
             node.dirty_rect.is_some() || node.children.iter().any(walk)
@@ -3674,7 +3813,7 @@ impl Vm {
     pub fn has_system_animation(&self) -> bool {
         let t = self.transition.as_ref().map(|(_, since, _)| since.elapsed().as_millis() < 220).unwrap_or(false);
         let o = self.overlay_since.map(|since| since.elapsed().as_millis() < 180).unwrap_or(false);
-        t || o || self.shade_anim.is_some() || self.recents_moving()
+        t || o || self.keyboard_moving() || self.live_moving() || self.shade_anim.is_some() || self.recents_moving()
     }
 
     pub fn render_gui(&mut self, width: usize, height: usize) -> Option<gui::Framebuffer> {
@@ -3704,6 +3843,7 @@ impl Vm {
             else { self.render_gui_inner_timed(width, height, force) };
         crate::record::set_glass_cpu_frame(prev_glass_cpu);
         let out = self.overlay_charging(out);
+        let out = self.overlay_volume(out);
         let out = self.overlay_power(out);
         self.profile("render_gui", render_started);
         // Frame times for the bridge's perf report (drawn frames
@@ -3733,10 +3873,12 @@ impl Vm {
             let kg = self.keyguard.as_ref().unwrap();
             let (cards, dark) = (self.lock_cards(), gui::lock_dark());
             let key = kg.frame_key(&self.status_state, &cards, dark, width, height);
+            let key = if gui::mini() { let (dx, held) = kg.slide.key(); key.wrapping_mul(31).wrapping_add((dx as u32 as u64) << 2 | u64::from(held) << 1 | u64::from(self.services.ringer_mode != 2)) } else { key };
             if !force && !self.force_render && key == self.keyguard_key {
                 return FrameState::Unchanged;
             }
-            let mut fb = gui::render_keyguard(width, height, kg, &self.status_state, &cards, dark);
+            let mut fb = if gui::mini() { gui::mini_lock::render(width, height, &kg.slide, &self.status_state, self.services.ringer_mode != 2) }
+                else { gui::render_keyguard(width, height, kg, &self.status_state, &cards, dark) };
             if let Some(line) = liquid::take_lock_log() {
                 self.log_framework(line);
             }
@@ -3748,18 +3890,36 @@ impl Vm {
         let t=std::time::Instant::now(); let executed = self.poll_system_services(); self.profile("render poll_services",t);
         self.sync_lock_app();
         self.lock_app_tick();
+        self.keyboard_tick();
+        self.battery_tick();
+        if self.mini() { self.mini_wifi_tick(); self.live_tick(); }
         self.home_tick();
+        self.mini_tick();
         self.theme_tick();
         // Una app sin versión oscura sigue clara, y sus controles también.
         material::set_dark(gui::lock_dark() && self.resource_provider.as_ref().and_then(|p| p.window_background_color())
             .is_some_and(|c| (c >> 16 & 0xff) + (c >> 8 & 0xff) + (c & 0xff) < 384));
+        if self.mini() && !self.on_worker() {
+            self.mini_sensor_tick();
+            self.mini_battery_tick();
+            self.mini_recorder_tick();
+            self.mini_requery_tick();
+            self.mini_movie_tick();
+            self.mini_usb_tick();
+            let (top, was) = (self.activity_stack.last().map(|r| r.handle), self.display_width > self.display_height);
+            let settled = self.screen_settled(top);
+            self.sync_screen();
+            // Solo si giró por el sensor: la que lo pide ya nace así.
+            let asked = top.map_or(5, |t| self.requested_orientation(t));
+            if was != (self.display_width > self.display_height) && matches!(asked, -1 | 2 | 4 | 10) && settled { self.mini_activity_turned(); }
+        }
         self.sync_screen();
         // Cristal visible (dock, cortina, bloqueo, llamada, demo):
         // este fotograma se pinta en CPU con píxeles y se presenta
         // como imagen; sin cristal, la ruta GPU de órdenes de
         // siempre, sin coste. En el M11 v97 el cristal se saltaba
         // en grabación y el dock desaparecía (Raúl, 2026-12-28).
-        let glass_cpu = self.recents_open || self.shade_base_pass || self.shade_fraction > 0.001 || liquid::tree_has_glass(self);
+        let glass_cpu = self.recents_open || self.shade_base_pass || self.shade_fraction > 0.001 && !self.mini() || liquid::tree_has_glass(self);
         crate::record::set_glass_cpu_frame(glass_cpu);
         if glass_cpu != self.last_glass_cpu {
             self.last_glass_cpu = glass_cpu;
@@ -3770,6 +3930,7 @@ impl Vm {
         let locked = self.lock_app_shown();
         self.last_render_width = width as i32;
         self.services.last_render_height = height as i32;
+        gui::set_screen_h(height as i32);
         if self.content_view.is_none() {
             // Dead foreground (trampoline that finished without
             // setContentView, or a launch that left no view): pop
@@ -3807,6 +3968,8 @@ impl Vm {
         {
             self.drawer_canvas = None;
         }
+        // El teclado se mueve o enciende una tecla: el resto sigue igual.
+        let only_keyboard = self.keyboard_moving() || self.keyboard_app.redraw;
         if !force
             && !self.force_render
             && !executed
@@ -3817,7 +3980,8 @@ impl Vm {
             && self.last_frame_size == size_key
             && self.last_frame_fingerprint == Some(fingerprint)
         {
-            return FrameState::Unchanged;
+            if !only_keyboard { return FrameState::Unchanged; }
+            if let Some(frame) = self.keyboard_frame(fingerprint) { return frame; }
         }
         if self.recents_open && !locked {
             if let Some(frame) = self.recents_frame(width, height, fingerprint) { return frame; }
@@ -3827,7 +3991,7 @@ impl Vm {
         // have no framework title bar: the app draws its own toolbar.
         // "\u{0}" tells the renderer: no title bar, but not the HOME
         // wallpaper either.
-        let title = if self.api_profile == ApiProfile::Android17 && !self.window_title.is_empty() {
+        let title = if (self.api_profile == ApiProfile::Android17 || self.mini() && self.mini_untitled()) && !self.window_title.is_empty() {
             "\u{0}".to_string()
         } else {
             self.window_title.clone()
@@ -3849,13 +4013,16 @@ impl Vm {
         // before the tree renders.
         self.sync_animations();
         self.sync_material_widgets();
+        let was = std::mem::replace(&mut self.mini.in_gl, true);
         self.dispatch_gl_frames(width, height);
+        self.mini.in_gl = was;
         // Views added after setContentView (addView, ViewStub, fragments)
         // get onAttachedToWindow like on a device (Lottie's autoplay
         // starts there).
-        if self.api_profile == ApiProfile::Android17 && self.tree_has_unattached_views() {
+        if (self.mini.on || self.api_profile == ApiProfile::Android17) && self.tree_has_unattached_views() {
             self.dispatch_attach();
         }
+        if self.mini.on { self.mini_activity_attach(); }
         self.java_measure_pass();
         self.rasterize_java_backgrounds();
         self.sync_outline_clips();
@@ -3863,6 +4030,7 @@ impl Vm {
         // Primero se mide y se llama a la app; se dibuja una sola vez, con
         // el árbol ya definitivo y lo que pintó cada vista en su sitio.
         let place = |vm: &mut Self| {
+            if vm.mini_home_on_top() || vm.mini.live_preview { return vm.mini_layout_pass(width, height); }
             if let Some(root) = vm.content_view.as_mut() {
                 gui::layout_system(root, width, height, &title, status_bar);
             }
@@ -3872,13 +4040,17 @@ impl Vm {
         // move/hide views, so measure again after dispatching.
         let t=std::time::Instant::now();
         self.dispatch_compute_scroll();
+        if self.mini_home_on_top() { self.mini_sync_scroll(); }
         let mut custom_layout = self.dispatch_custom_layout();
         // Tras cambiar el tamaño, todas las pasadas antes de dibujar: que no
         // se vea ningún fotograma a medio colocar.
         while self.services.resize_passes > 0 {
+            let left = self.services.resize_passes;
             self.java_measure_pass();
             place(self);
             custom_layout |= self.dispatch_custom_layout();
+            // Las vistas clásicas no las cuentan: sin esto no acababa nunca.
+            self.services.resize_passes = self.services.resize_passes.min(left - 1);
         }
         self.profile("render custom_layout",t);
         if custom_layout && self.frame_fingerprint() != fingerprint {
@@ -3903,17 +4075,24 @@ impl Vm {
         // Lo que una vista pide repintar mientras se dibuja es para el
         // fotograma siguiente: solo se repite si ha cambiado el árbol.
         let before = self.fingerprints(false).0;
-        let (custom_draw, mut canvases) = self.dispatch_custom_on_draw(screen);
+        // TouchWiz se pinta entero en su lienzo, como en Android 2.2.
+        let classic = if self.mini_home_on_top() || self.mini.live_preview { self.mini_paint_kept(before, width, height) } else { None };
+        let (custom_draw, mut canvases) = if classic.is_some() { (false, HashMap::new()) } else { self.dispatch_custom_on_draw(screen, (&title, status_bar)) };
         if custom_draw && self.fingerprints(false).0 != before {
             self.drawer_canvas = None;
             place(self);
             self.recycle_canvases(canvases);
-            canvases = self.dispatch_custom_on_draw(screen).1;
+            canvases = self.dispatch_custom_on_draw(screen, (&title, status_bar)).1;
         }
         self.profile("render custom_on_draw",t);
         let t=std::time::Instant::now();
-        let spare = self.old_frames.iter().position(|f| Arc::strong_count(f) == 1)
-            .and_then(|i| Arc::into_inner(self.old_frames.swap_remove(i))).map_or_else(Vec::new, |f| f.pixels);
+        let mut spare = self.spare_pixels();
+        // La vista que ha pintado en la pantalla: su lienzo es ya el fotograma.
+        let drawn = self.screen_drawn.take().map(|(handle, img)| {
+            let free = std::mem::replace(&mut spare, img.pixels);
+            if free.capacity() > 0 { self.canvas_pool.push(free); }
+            handle
+        });
         // Iconos fg (píldoras de bloqueo): fuera de la primera
         // pasada para que el cristal muestree el fondo real, sin
         // disco limpiado que se veía como sombra difuminada bajo
@@ -3926,10 +4105,26 @@ impl Vm {
             liquid::restore_ink(self, inked);
             return FrameState::NoContent;
         };
+        let classic = classic.map(|img| {
+            let mut n = gui::ViewNode::new("Landroid/view/View;");
+            let top = if title.is_empty() { 0 } else { self.mini_top() };
+            n.bounds = (0, top, width as i32, height as i32 - top);
+            let mut img: gui::GuiImage = img;
+            if img.pixels.is_empty() {
+                // Anotado: va entero; lo de arriba lo tapa el recorte.
+                (n.handle, n.bounds) = (mini::RECORDED, (0, 0, width as i32, height as i32));
+                return n;
+            }
+            img.pixels.drain(..top as usize * width);
+            img.height -= top as usize;
+            n.surface_image = Some(img);
+            n
+        });
+        let root = classic.as_ref().unwrap_or(root);
         let mut fb = gui::draw_system(
             root, width, height, &title, toast.as_deref(),
             status_bar, &items, shade, &status_state,
-            &mut canvases, spare,
+            &mut canvases, spare, drawn,
         );
         liquid::restore_fg_src(self, fg_src);
         liquid::restore_ink(self, inked);
@@ -3957,12 +4152,15 @@ impl Vm {
         if let Some(line) = liquid::take_shade_log() {
             self.log_framework(line);
         }
+        let inset = if nav_bar { self.nav_inset() } else { 0 };
+        if locked { self.keyboard_drop(); } else { self.keep_under_keyboard(&fb, fingerprint, keyboard); }
+        let own_keyboard = !locked && self.draw_keyboard_app(&mut fb, keyboard, inset);
         gui::draw_overlays_inset(
             &mut fb,
             dialog_item.as_ref(),
             menu_panel.as_ref(),
-            keyboard,
-            if nav_bar { self.nav_inset() } else { 0 },
+            keyboard && !own_keyboard,
+            inset,
         );
         if let Some(q) = &search_query {
             gui::draw_search_bar(&mut fb, q);
@@ -3999,11 +4197,11 @@ impl Vm {
         self.finish_launch_timing();
         let overlay_now = format!("d{}m{}s{}r{}k{}",
             dialog_item.is_some() as u8, menu_panel.is_some() as u8,
-            0, 0, keyboard as u8);
+            0, 0, (keyboard && !own_keyboard) as u8);
         if overlay_now != self.overlay_key {
             let was_none = self.overlay_key.is_empty() || self.overlay_key == "d0m0s0r0k0";
             self.overlay_key = overlay_now;
-            if !was_none || dialog_item.is_some() || menu_panel.is_some() || keyboard {
+            if !was_none || dialog_item.is_some() || menu_panel.is_some() || (keyboard && !own_keyboard) {
                 if self.last_frame.is_some() {
                     self.overlay_since = Some(std::time::Instant::now());
                 }
@@ -4037,13 +4235,10 @@ impl Vm {
         if self.overlay_since.is_none() { self.fade_base = None; }
         fb.seal();
         // Lo que ya está en pantalla vale de fondo si baja la cortina.
-        self.plain_frame_print = (shade <= 0.001 && !fb.recorded() && self.transition.is_none() && self.overlay_since.is_none())
+        self.plain_frame_print = (shade <= 0.001 && !fb.recorded() && self.transition.is_none() && self.overlay_since.is_none() && !self.keyboard_moving())
             .then_some(app_print);
         let fb = std::sync::Arc::new(fb);
-        if let Some(old) = self.last_frame.replace(fb.clone()) {
-            if self.old_frames.len() == 4 { self.old_frames.remove(0); }
-            self.old_frames.push(old);
-        }
+        self.show_frame(fb.clone());
         if self.drawer_canvas.is_some() && self.tree_has_dirty_rect() {
             self.drawer_canvas = None;
         }
@@ -4101,6 +4296,7 @@ impl Vm {
             self.set_shade_open(open);
             return;
         }
+        if open && self.mini.on { self.mini_sync_tiles(); }
         self.shade_open = true;
         self.shade_anim = Some((self.shade_fraction, to, std::time::Instant::now()));
         self.force_render = true;
@@ -4141,6 +4337,7 @@ impl Vm {
                 // Cerrada, solo se coge desde la barra de estado;
                 // abierta o a medias, desde cualquier sitio de ella.
                 if self.shade_fraction <= 0.001 && y >= gui::status_bar_h() { return false; }
+                if self.mini.on { self.mini_sync_tiles(); }
                 self.shade_anim = None;
                 self.shade_drag = Some((x, y, self.shade_fraction, false, y, std::time::Instant::now(), 0.0));
                 false
@@ -4186,6 +4383,7 @@ impl Vm {
     /// airplane mode change the status bar icons; the flashlight drives
     /// the rear flash LED when the kernel exposes it (Galaxy M11).
     pub fn toggle_qs_tile(&mut self, i: usize) -> String {
+        if self.mini.on && matches!(i, 1 | 3 | 4 | 7) { return self.mini_tile(i); }
         let mut qs = gui::qs_state();
         let label = gui::QS_TILE_LABELS.get(i).copied().unwrap_or("?");
         let on = match i {
@@ -4322,7 +4520,12 @@ impl Vm {
         if self.shade_fraction < 0.999 {
             return Ok(Some("cortina en movimiento".into()));
         }
-        match gui::shade_hit(x, y, self.last_render_width, self.notifications.len()) {
+        let hit = if gui::mini() {
+            gui::mini::hit(x, y, self.last_render_width, self.display_height, &self.notification_items())
+        } else { gui::shade_hit(x, y, self.last_render_width, self.notifications.len()) };
+        // Los botones y avisos del panel también son vistas con clic.
+        if matches!(hit, Some(h) if !matches!(h, gui::ShadeHit::Brightness(_) | gui::ShadeHit::Close)) { self.touch_sound(); }
+        match hit {
             Some(gui::ShadeHit::Tile(i)) => Ok(Some(self.toggle_qs_tile(i))),
             Some(gui::ShadeHit::Brightness(level)) => {
                 self.move_brightness(level as f32 / 255.0);
@@ -4446,6 +4649,8 @@ impl Vm {
         node.scroll_offset = old.saturating_add(dy).clamp(0, max);
         if node.scroll_offset == old { return None; }
         self.services.tree_scrolled = true;
+        if self.mini() { self.services.layout_requested = true; }
+        let node = self.content_view.as_mut().and_then(|r| find(r, x, y, dy, false))?;
         let what = format!("{} scroll {} -> {} (max {})", node.simple_name(), old, node.scroll_offset, max);
         self.force_render = true;
         self.log_framework(what.clone());
@@ -4478,6 +4683,7 @@ impl Vm {
                 gui::DialogHit::Button(i) => {
                     let (which, listener) = dialog.button_listeners.get(i).copied().unwrap_or((0, 0));
                     self.active_dialog = None;
+                    self.touch_sound();
                     if listener != 0 {
                         self.call_instance(listener, "onClick", "(Landroid/content/DialogInterface;I)V", &[listener, dialog.handle, which as u32])?;
                     }
@@ -4490,6 +4696,7 @@ impl Vm {
                 gui::DialogHit::Item(i) => {
                     let listener = dialog.item_listener;
                     self.active_dialog = None;
+                    self.touch_sound();
                     if listener != 0 {
                         self.call_instance(listener, "onClick", "(Landroid/content/DialogInterface;I)V", &[listener, dialog.handle, i as u32])?;
                     }
@@ -4514,6 +4721,7 @@ impl Vm {
                     let item = menu.item_handles.get(i).copied().unwrap_or(0);
                     let activity = menu.activity;
                     self.active_menu = None;
+                    self.touch_sound();
                     let mut handled = false;
                     if activity != 0 && item != 0 {
                         if let Ok(Outcome::ReturnInt(v)) = self.call_instance(activity, "onOptionsItemSelected", "(Landroid/view/MenuItem;)Z", &[activity, item]) {
@@ -4530,8 +4738,12 @@ impl Vm {
             }
         }
         if self.keyboard_open && (self.focused_view != 0 || self.search_dialog.is_some()) {
-            if let Some(key) = gui::keyboard_hit(x, y, width, height) {
-                gui::turn_key_page(key);
+            let pressed = if self.mini.on {
+                let key = gui::keyboard_hit(x, y, width, height);
+                if let Some(key) = key { gui::turn_key_page(key); self.key_sound(key); }
+                key
+            } else { self.keyboard_press(x, y, width, height) };
+            if let Some(key) = pressed {
                 self.force_render = true;
                 // Lo que se escribe puede ser una contraseña: no se cuenta.
                 return match key {
@@ -4611,6 +4823,7 @@ impl Vm {
     /// in the VM when one is set. Returns what was hit, if anything.
     pub fn click_at(&mut self, x: i32, y: i32) -> Result<Option<String>, VmError> {
         gui::set_density(self.density);
+        self.mini_finger_up();
         self.force_render = true;
         // Power menu is modal over everything, nav bar included.
         if self.power_menu {
@@ -4627,6 +4840,11 @@ impl Vm {
                     self.log_framework(format!("menú de apagado: {label}"));
                     format!("menú de apagado: {label}")
                 }
+                Some(gui::PowerMenuHit::Silent) => {
+                    self.set_ringer(if self.services.ringer_mode == 2 { 0 } else { 2 });
+                    "menú de apagado: silencio".to_string()
+                }
+                Some(gui::PowerMenuHit::Airplane) => { self.toggle_airplane(); "menú de apagado: modo avión".to_string() }
                 Some(gui::PowerMenuHit::Close) => {
                     self.power_menu = false;
                     "menú de apagado: cerrado".to_string()
@@ -4705,6 +4923,7 @@ impl Vm {
                 }
             }
         }
+        let (x, y) = self.mini_to_app((x, y));
         let hit = match self.content_view.as_ref() {
             Some(root) => gui::hit_test_full(root, x, y),
             None => None,
@@ -4930,6 +5149,7 @@ impl Vm {
             }
         }
         if hit.on_click_listener != 0 {
+            self.view_touch_sound(hit.view);
             self.call_instance(
                 hit.on_click_listener,
                 "onClick",
@@ -4945,11 +5165,19 @@ impl Vm {
                 return self.expandable_click(&hit);
             }
         }
+        // Tocar en una tira (Gallery) la lleva a ese elemento.
+        if hit.item_position >= 0 && self.mini() && self.object_class(hit.list) == Some("Landroid/widget/Gallery;") {
+            self.view_touch_sound(hit.list);
+            self.call_instance(hit.list, "setSelection", "(I)V", &[hit.list, hit.item_position as u32])?;
+            self.services.layout_requested = true;
+            if hit.on_item_click_listener == 0 { return Ok(Some(format!("elemento {} elegido", hit.item_position))); }
+        }
         if hit.item_position >= 0 && hit.on_item_click_listener != 0 {
             // AdapterView.OnItemClickListener.onItemClick(parent, view, position, id)
             let id = self
                 .adapter_item_id(hit.list, hit.item_position)
                 .unwrap_or(hit.item_position as i64);
+            self.view_touch_sound(hit.list);
             self.call_instance(
                 hit.on_item_click_listener,
                 "onItemClick",
@@ -4971,10 +5199,11 @@ impl Vm {
         }
         if hit.item_position >= 0 {
             // ListActivity.onListItemClick override (no listener).
-            if let Some(activity) = self.activity_stack.last().map(|r| r.handle) {
+            if let Some(activity) = self.mini_owner(&hit.path).or(self.activity_stack.last().map(|r| r.handle)) {
                 let id = self
                     .adapter_item_id(hit.list, hit.item_position)
                     .unwrap_or(hit.item_position as i64);
+                self.view_touch_sound(hit.list);
                 self.call_instance(
                     activity,
                     "onListItemClick",
@@ -5954,7 +6183,9 @@ impl Vm {
         let found = receiver_class
             .as_deref()
             .and_then(|c| self.find_method_declaring(c, &mref.name, &sig))
-            .or_else(|| self.find_method_declaring(&mref.class_type, &mref.name, &sig));
+            .or_else(|| self.find_method_declaring(&mref.class_type, &mref.name, &sig))
+            .or_else(|| receiver_class.as_deref().and_then(|c| self.mini_borrowed(c, &mref.name, &sig)))
+            .or_else(|| self.mini_borrowed(&mref.class_type, &mref.name, &sig));
         // Un método privado, o de paquete en otro paquete, no redefine al
         // que nombra la llamada aunque se llame igual.
         let found = match (&receiver_class, found) {
@@ -6001,6 +6232,7 @@ impl Vm {
         args: &[u32],
         pc: usize,
     ) -> Result<Outcome, VmError> {
+        if self.mini.on && !self.mini.to_init.borrow().is_empty() { self.mini_init_borrowed(); }
         static TRACE_ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         // A2_TRACE_ONLY="Lfoo;->bar,Lbaz;": only calls whose
         // "class->method" contains one of the patterns (with return
@@ -6113,6 +6345,10 @@ impl Vm {
                     other => other,
                 }
             }
+            MethodKind::Native(NativeFn::MiniDefault) => Ok(self.mini_default(sig)?),
+            MethodKind::Native(NativeFn::MiniFn) => {
+                self.native_mini_fn(declaring, args, sig, &method.name, pc)
+            }
             MethodKind::Native(NativeFn::EclairFn) => {
                 self.native_eclair_fn(declaring, args, sig, &method.name, pc)
             }
@@ -6218,6 +6454,7 @@ impl Vm {
             MethodKind::Native(NativeFn::DebugNativeFn) => self.native_debug_fn(args, &method.name, pc),
             MethodKind::Native(NativeFn::VisibilityNativeFn) => self.native_visibility_fn(args, &method.name, pc),
             MethodKind::Native(NativeFn::StringBlockNativeFn) => self.native_string_block_fn(args, &method.name, pc),
+            MethodKind::Native(NativeFn::GLUtilsNativeFn) if self.gles2_bitmap(args, sig, &method.name) => Ok(Outcome::ReturnVoid),
             MethodKind::Native(NativeFn::GLUtilsNativeFn) => self.native_glutils_fn(args, &method.name, pc),
             MethodKind::Native(NativeFn::SQLiteDebugNativeFn) => self.native_sqlite_debug_fn(args, &method.name, pc),
             MethodKind::Native(NativeFn::ExecNativeFn) => self.native_exec_fn(args, &method.name, pc),
@@ -7330,6 +7567,7 @@ impl Vm {
                     None
                 }
             })
+            .or_else(|| self.mini_borrowed(&class, name, sig))
             .ok_or_else(|| VmError::NoSuchMethod(format!("{class}->{name}{sig}")))?;
         if matches!(method.kind, MethodKind::Code { .. }) {
             self.pending_trace = Some(TraceFrame::new(&declaring, &name, &sig));
@@ -7506,9 +7744,11 @@ impl Vm {
             .iter()
             .find(|m| m.name == name && (sig.is_empty() || m.signature == sig))
             .cloned()
+            .or_else(|| self.mini_borrowed(class, name, sig).map(|(_, m)| m))
             .ok_or_else(|| VmError::NoSuchMethod(format!("{class}->{name}{sig}")))?;
         if name != "<clinit>" {
             self.ensure_initialized(class)?;
+            if self.mini.on && !self.mini.to_init.borrow().is_empty() { self.mini_init_borrowed(); }
         }
         match method.kind {
             MethodKind::Code { code, dex } => {
@@ -7565,6 +7805,9 @@ impl Vm {
     pub fn load_main_dexes(&mut self, dexes: Vec<DexFile>) {
         self.load_dexes_of(0, dexes);
     }
+
+    /// Bibliotecas del sistema, visibles para todas las apps.
+    pub fn load_system_dexes(&mut self, dexes: Vec<DexFile>) { self.load_dexes_of(spaces::SYSTEM_GROUP, dexes); }
 
     fn load_dexes_of(&mut self, group: usize, dexes: Vec<DexFile>) -> usize {
         self.method_cache.borrow_mut().clear();

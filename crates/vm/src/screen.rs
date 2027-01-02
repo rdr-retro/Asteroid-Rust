@@ -20,6 +20,10 @@ pub(crate) struct Screen {
     peek: Option<Instant>,
     /// `android:screenOrientation` por paquete y descriptor de actividad.
     manifest: HashMap<(String, String), i32>,
+    /// `android:configChanges`: lo que la actividad sabe llevar sin rehacerse.
+    changes: HashMap<(String, String), i32>,
+    /// La última actividad que se vio delante con la pantalla ya a su gusto.
+    settled: Option<u32>,
 }
 
 impl Vm {
@@ -31,6 +35,12 @@ impl Vm {
     pub fn set_activity_orientation(&mut self, package: &str, descriptor: &str, value: i32) {
         self.screen.manifest.insert((package.into(), descriptor.into()), value);
     }
+
+    pub fn set_activity_changes(&mut self, package: &str, descriptor: &str, value: i32) { self.screen.changes.insert((package.into(), descriptor.into()), value); }
+    pub(crate) fn activity_changes(&self, package: &str, descriptor: &str) -> i32 { self.screen.changes.get(&(package.to_string(), descriptor.to_string())).copied().unwrap_or(0) }
+
+    /// Cierto si `top` ya estaba delante: lo que cambie ahora es un giro.
+    pub(crate) fn screen_settled(&mut self, top: Option<u32>) -> bool { std::mem::replace(&mut self.screen.settled, top) == top }
 
     pub(crate) fn requested_orientation(&self, activity: u32) -> i32 {
         // Guardado con +2: 0 es «sin pedir» y -1 es un valor válido.
@@ -66,7 +76,8 @@ impl Vm {
 
     /// Dedo abajo: desde un borde, las barras escondidas asoman tres segundos.
     pub(crate) fn peek_bars(&mut self, y: i32) {
-        if self.screen.host_bars.is_none() { return; }
+        // En Android 2 la barra escondida no asoma.
+        if self.screen.host_bars.is_none() || self.mini.on { return; }
         let edge = gui::status_bar_h() / 2;
         if y < edge || y >= self.display_height - edge {
             self.screen.peek = Some(Instant::now() + Duration::from_secs(3));
@@ -76,10 +87,15 @@ impl Vm {
 
     /// Ajusta la pantalla a lo que pide la actividad de delante.
     pub(crate) fn sync_screen(&mut self) {
-        if self.api_profile != ApiProfile::Android17 && self.screen.upright.is_none() && self.screen.host_bars.is_none() { return; }
-        let top = self.activity_stack.last().map(|r| r.handle).filter(|_| self.api_profile == ApiProfile::Android17 && !self.is_locked());
+        if self.api_profile != ApiProfile::Android17 && !self.mini.on && self.screen.upright.is_none() && self.screen.host_bars.is_none() { return; }
+        let top = self.activity_stack.last().map(|r| r.handle).filter(|_| (self.api_profile == ApiProfile::Android17 || self.mini.on) && !self.is_locked());
         // SCREEN_ORIENTATION_LANDSCAPE, SENSOR_, REVERSE_ y USER_LANDSCAPE.
         let wide = self.screen.can_rotate && top.is_some_and(|t| matches!(self.requested_orientation(t), 0 | 6 | 8 | 11));
+        let wide = if self.mini.on {
+            let turn = if self.screen.can_rotate { top.map_or(0, |t| self.mini_turn_for(self.requested_orientation(t))) } else { 0 };
+            self.mini_turned(turn);
+            turn != 0
+        } else { wide };
         let (w, h) = (self.display_width, self.display_height);
         match self.screen.upright {
             None if wide && w < h => {

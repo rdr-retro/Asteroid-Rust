@@ -305,6 +305,12 @@ fn collect(vm: &Vm, node: &ViewNode, density: f32, out: &mut Vec<GlassElement>,
 /// ¿Hay cristal visible en el árbol? Marca de elemento o de máscara
 /// en una vista visible, sin exigir bounds: antes de colocar, el
 /// dock puede medir cero y aun así este fotograma va en CPU.
+/// ¿Lleva la vista una marca de cristal? El cristal mira su lienzo aparte.
+pub(crate) fn is_tagged(vm: &Vm, handle: u32) -> bool {
+    let h = vm.obj_field(handle, "Landroid/view/View;", "mTag", "Ljava/lang/Object;");
+    vm.string_value(h).is_some_and(|t| t.starts_with("asteroid:"))
+}
+
 pub(crate) fn tree_has_glass(vm: &Vm) -> bool {
     fn walk(vm: &Vm, node: &ViewNode) -> bool {
         if node.visibility != 0 {

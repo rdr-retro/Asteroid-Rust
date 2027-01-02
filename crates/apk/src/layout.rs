@@ -23,6 +23,8 @@ pub struct ApkResources {
     /// drawable density scaling. 1.0 mdpi default; VM sets it
     /// (M11: 2.0) before apps boot.
     density: f32,
+    /// Lo que vale aquí un píxel escrito en la app.
+    px: f32,
     /// Only launcher icons opt into display-specific source selection.
     preferred_dpi: u16,
     /// Parsed style bags (parent, items) by resource id: theme lookups
@@ -43,6 +45,18 @@ pub struct ApkResources {
 
 type BagEntry = std::sync::Arc<(u32, Vec<(u32, res::TypedValue)>)>;
 
+/// Recursos del propio Galaxy Mini: 1 `framework-res`, 2 `twframework-res`.
+static MINI_SYSTEM: std::sync::OnceLock<[Option<ApkResources>; 2]> = std::sync::OnceLock::new();
+
+pub fn set_mini_system(dir: &std::path::Path) {
+    let open = |n: &str| Apk::open_resources(&dir.join(n)).ok().map(|a| ApkResources::from_apk(&a));
+    let _ = MINI_SYSTEM.set([open("framework-res.apk"), open("twframework-res.apk")]);
+}
+
+fn mini_system(package: u32) -> Option<&'static ApkResources> {
+    MINI_SYSTEM.get()?.get((package as usize).checked_sub(1)?)?.as_ref()
+}
+
 impl ApkResources {
     pub fn from_apk(apk: &Apk) -> ApkResources {
         ApkResources {
@@ -51,6 +65,7 @@ impl ApkResources {
             arsc_bytes: apk.arsc_bytes.clone(),
             manifest: apk.manifest.clone(),
             density: 1.0,
+            px: 1.0,
             preferred_dpi: 160,
             bag_cache: Default::default(),
             value_cache: Default::default(),
@@ -104,8 +119,26 @@ impl ApkResources {
     }
 
     fn entry_bytes(&self, name: &str) -> Option<Vec<u8>> {
+        // Un archivo del framework del Mini lleva delante su paquete.
+        if let Some((pkg @ ("1" | "2"), rest)) = name.split_once(':') {
+            return mini_system(pkg.parse().ok()?)?.entry_bytes(rest);
+        }
         let entry = self.entries.iter().find(|e| e.name == name)?;
         zip_extract((*self.data).as_ref(), entry).ok()
+    }
+
+    /// Una medida en píxeles de esta pantalla.
+    fn size_px(&self, kind: u8, data: u32) -> Option<f32> {
+        if kind != 0x05 { return None; }
+        let v = res::complex_dimension_px(data, self.density);
+        Some(if data & 0x0f == 0 { v * self.px } else { v })
+    }
+
+    /// Las apps del Mini miden a veces en píxeles de su pantalla de 240x320
+    /// (ldpi): en otra mayor crecen como todo lo demás.
+    fn learn_px(&mut self) {
+        let ldpi = |e: &ZipEntry| e.name.starts_with("res/layout") && e.name.split('/').nth(1).is_some_and(|d| d.contains("-ldpi"));
+        self.px = if res::mini() && self.entries.iter().any(ldpi) { (self.density / 0.75).max(1.0) } else { 1.0 };
     }
 
     /// Decoded drawable image for a resource id, if it is an image.
@@ -134,19 +167,19 @@ impl ApkResources {
     /// Dimension in px (inline or @dimen reference).
     fn attr_dim(&self, el: &Element, name: &str) -> Option<f32> {
         let a = el.attr(name)?;
-        if let Some(v) = a.as_dimension_px_density(self.density) {
+        if let Some(v) = self.size_px(a.data_type, a.data) {
             return Some(v);
         }
         if let Some(r) = a.as_reference() {
             let v = self.resolve_value(r)?;
             if v.data_type == 0x05 {
-                return Some(res::complex_dimension_px(v.data, self.density));
+                return Some(self.size_px(0x05, v.data).unwrap_or(0.0));
             }
         }
         if let Some(t) = a.as_attribute().filter(|_| self.modern) {
             let v = self.theme_attribute(t).and_then(|v| if v.data_type == 0x01 { self.resolve_value(v.data) } else { Some(v) });
             return match v {
-                Some(v) if v.data_type == 0x05 => Some(res::complex_dimension_px(v.data, self.density)),
+                Some(v) if v.data_type == 0x05 => Some(self.size_px(0x05, v.data).unwrap_or(0.0)),
                 // listPreferredItemPadding{Left,Right,Start,End} de Material.
                 None if matches!(t, 0x0101_03a3 | 0x0101_03a4 | 0x0101_03bd | 0x0101_03be) => Some(16.0 * self.density),
                 _ => None,
@@ -165,7 +198,7 @@ impl ApkResources {
         match a.data_type {
             0x04 => Some((f32::from_bits(a.data), false)),
             0x06 => Some((res::complex_to_float(a.data & !0xf), true)),
-            0x05 => a.as_dimension_px_density(self.density).map(|v| (v, false)),
+            0x05 => self.size_px(a.data_type, a.data).map(|v| (v, false)),
             0x10 | 0x11 => Some((a.data as i32 as f32, false)),
             _ => None,
         }
@@ -355,6 +388,8 @@ impl ApkResources {
             "shape" => self.shape_image(root, pool).map(Drawable::Image)
                 .or_else(|| shape_solid_color(root, pool, self).map(Drawable::Color))
                 .ok_or_else(|| format!("shape {path} sin solid/gradient")),
+            "nine-patch" => root.attr("src").and_then(|a| a.as_reference())
+                .ok_or_else(|| format!("nine-patch {path} sin src")).and_then(|r| self.drawable(r)),
             "layer-list" => {
                 // Layers keep their own kind (bitmap, nine-patch,
                 // shape) and are drawn at the view size, inset by
@@ -394,6 +429,10 @@ impl ApkResources {
                 Ok(Drawable::Image(spec.into_image()))
             }
             "bitmap" | "level-list" | "transition" | "animation-list" | "clip" | "scale" | "rotate" => {
+                // Un envoltorio (`clip`, `scale`, `rotate`) con el dibujo escrito dentro.
+                if matches!(root.name.as_str(), "clip" | "scale" | "rotate") && root.attr("drawable").is_none() {
+                    if let Some(child) = root.children.iter().find(|c| c.name != "item") { return self.drawable_xml(child, pool, path); }
+                }
                 let items: Vec<&Element> = if root.children.is_empty() { vec![root] } else { root.children.iter().collect() };
                 let chosen = items.iter().find(|i| state_attrs(i).is_empty()).or_else(|| items.first())
                     .ok_or_else(|| format!("{} {path} vacío", root.name))?;
@@ -480,9 +519,12 @@ impl ApkResources {
         if self.modern && res_id >> 24 == 1 {
             return framework_value(res_id, self.value_cfg().night);
         }
-        let bytes: &[u8] = (**self.arsc_bytes.as_ref()?).as_ref();
+        let system = mini_system(res_id >> 24);
+        let bytes: &[u8] = (**system.unwrap_or(self).arsc_bytes.as_ref()?).as_ref();
         let cfg = self.value_cfg();
         let mut v = res::resolve_value_cfg(bytes, res_id, &cfg)?;
+        // Una app puede apuntar a un recurso del sistema.
+        if res::mini() && v.data_type == 0x01 && v.data != 0 && v.data >> 24 != res_id >> 24 { return self.resolve_value_uncached(v.data).or(Some(v)); }
         // Follow @references (TYPE_REFERENCE) as AssetManager does; apps
         // alias values across types (e.g. a "dimen" pointing at a string).
         for _ in 0..8 {
@@ -497,6 +539,9 @@ impl ApkResources {
                 None => break,
             }
         }
+        if system.is_some() {
+            if let Some(path) = v.string.as_mut().filter(|s| s.starts_with("res/")) { *path = format!("{}:{path}", res_id >> 24); }
+        }
         Some(v)
     }
 
@@ -509,10 +554,19 @@ impl ApkResources {
     /// Drawable resource -> decoded image or solid color.
     fn drawable(&self, res_id: u32) -> Result<Drawable, String> {
         if res_id >> 24 == 0x01 {
+            // El Mini usa las imágenes de su propio framework-res.
+            if res::mini() && self.resolve_value(res_id).is_some() {
+                if let Ok(d) = self.resolved_drawable(res_id) { return Ok(d); }
+            }
+            if let Some(img) = asteroid_vm::gui::framework_art(res_id).filter(|_| res::mini()) { return Ok(Drawable::Image((*img).clone())); }
             return framework_drawable(res_id).ok_or_else(|| {
                 format!("drawable del framework android: 0x{res_id:08x} no implementado todavía")
             });
         }
+        self.resolved_drawable(res_id)
+    }
+
+    fn resolved_drawable(&self, res_id: u32) -> Result<Drawable, String> {
         let value = self
             .resolve_value(res_id)
             .ok_or_else(|| format!("recurso 0x{res_id:08x} no resuelto en resources.arsc"))?;
@@ -548,11 +602,16 @@ impl ApkResources {
             // Android. Nine-patch borders must not be resampled
             // naively; they stretch to bounds at draw time and
             // their content padding scales in convert().
+            if base.nine_patch && res::mini() { return Ok(Drawable::Image(base.scaled_nine(factor))); }
             return Ok(Drawable::Image(if base.nine_patch { base } else { scale_image_factor(base, factor) }));
         }
         if path.ends_with(".webp") {
             let img = modern_icon::decode_webp(&bytes)?;
             return Ok(Drawable::Image(scale_image_factor(img, factor)));
+        }
+        if path.ends_with(".jpg") || path.ends_with(".jpeg") {
+            let (width, height, pixels) = asteroid_vm::decode_jpeg(&bytes).ok_or_else(|| format!("drawable {path}: JPEG dañado"))?;
+            return Ok(Drawable::Image(scale_image_factor(GuiImage { width, height, pixels, nine_patch: false, shape: None }, factor)));
         }
         if path.ends_with(".xml") {
             let (root, pool) = res::parse_axml(&bytes)
@@ -652,7 +711,12 @@ impl ResourceProvider for ApkResources {
     }
 
     fn string(&self, res_id: u32) -> Option<String> {
-        self.resolve_string(res_id)
+        // «Versión de Android» de los Ajustes del Galaxy Mini: la que se
+        // enseña debajo es la de ASTEROID.
+        const VERSION_TITLE: u32 = 0x7f09_014e;
+        let text = self.resolve_string(res_id)?;
+        if res_id == VERSION_TITLE && mini_system(1).is_some() && self.manifest.package == "com.android.settings" { return Some(text.replace("Android", "ASTEROID")); }
+        Some(text)
     }
 
     fn asset(&self, name: &str) -> Option<Vec<u8>> {
@@ -741,6 +805,7 @@ impl ResourceProvider for ApkResources {
     fn set_density(&mut self, density: f32) {
         if density > 0.0 && density.is_finite() {
             self.density = density;
+            self.learn_px();
         }
     }
 
@@ -776,6 +841,11 @@ impl ResourceProvider for ApkResources {
         0
     }
 
+    fn pixel(&self) -> f32 { self.px }
+    fn layout_is_small(&self, layout: u32) -> bool {
+        self.resolve_value(layout).and_then(|v| v.string).is_some_and(|f| f.split('/').nth(1).is_some_and(|d| d.contains("-small")))
+    }
+
     fn style_has(&self, style_id: u32, attr_id: u32) -> bool {
         let mut style = style_id;
         for _ in 0..32 {
@@ -789,7 +859,7 @@ impl ResourceProvider for ApkResources {
 
     fn style_value(&self, style_id: u32, attr_id: u32) -> Option<(u8, u32, Option<String>)> {
         fn lookup(res: &ApkResources, style_id: u32, attr_id: u32, depth: usize) -> Option<res::TypedValue> {
-            if depth > 32 || style_id == 0 || style_id >> 24 == 0x01 {
+            if depth > 32 || style_id == 0 || style_id >> 24 == 0x01 && mini_system(1).is_none() {
                 return None;
             }
             let bag = res.bag(style_id)?;
@@ -974,6 +1044,7 @@ impl ApkResources {
             .entry_activity()
             .and_then(|a| a.theme)
             .or(self.manifest.application_theme)
+            .or(mini_system(1).map(|_| 0x0103_0005))
     }
 
     fn bag(&self, res_id: u32) -> Option<BagEntry> {
@@ -981,7 +1052,7 @@ impl ApkResources {
         if let Some(hit) = self.bag_cache.lock().ok().and_then(|c| c.get(&key).cloned()) {
             return hit;
         }
-        let bag = self
+        let bag = mini_system(res_id >> 24).unwrap_or(self)
             .arsc_bytes.as_ref().map(|b| -> &[u8] { (**b).as_ref() })
             .and_then(|bytes| {
                 if self.modern {
@@ -1002,7 +1073,7 @@ impl ApkResources {
     /// Framework (android:) parents contribute no attributes here:
     /// the port's Android 2 widget defaults already cover them.
     fn style_attributes(&self, style_id: u32, depth: usize) -> Vec<Attribute> {
-        if depth > 32 || style_id >> 24 == 0x01 {
+        if depth > 32 || style_id >> 24 == 0x01 && mini_system(1).is_none() {
             return Vec::new();
         }
         let Some(bag) = self.bag(style_id) else {
@@ -1039,7 +1110,7 @@ impl ApkResources {
             attr_id: u32,
             depth: usize,
         ) -> Option<res::TypedValue> {
-            if depth > 32 || style_id >> 24 == 0x01 {
+            if depth > 32 || style_id >> 24 == 0x01 && mini_system(1).is_none() {
                 return None;
             }
             let bag = res.bag(style_id)?;
@@ -1062,7 +1133,7 @@ impl ApkResources {
             // Un ?attr dentro de una capa puede estar definido en otra:
             // cada salto vuelve a recorrer la pila entera.
             fn raw(res: &ApkResources, style: u32, attr: u32, depth: usize) -> Option<res::TypedValue> {
-                if depth > 32 || style == 0 || style >> 24 == 0x01 { return None; }
+                if depth > 32 || style == 0 || style >> 24 == 0x01 && mini_system(1).is_none() { return None; }
                 let bag = res.bag(style)?;
                 if let Some((_, v)) = bag.1.iter().find(|(k, _)| *k == attr) { return Some(v.clone()); }
                 raw(res, bag.0, attr, depth + 1)
@@ -1128,6 +1199,8 @@ impl ApkResources {
                 // Transparent windowBackground (Wallpaper themes)
                 // means wallpaper shows through, not white.
                 if color >> 24 == 0 {
+                    // En el Mini se ve el fondo de pantalla de verdad.
+                    if mini_system(1).is_some() { return None; }
                     clear = true;
                     continue;
                 }
@@ -1155,7 +1228,8 @@ impl ApkResources {
             if !clear && self.value_cfg().night { return Some((0xff1a_1b20, 0xffe4_e5f0)); }
         }
         // Walk the theme parent chain to a framework theme.
-        let mut cur = self.theme_id()?;
+        let top = self.theme_chain.lock().ok().and_then(|c| c.last().copied()).filter(|_| asteroid_vm::gui::mini());
+        let mut cur = top.or_else(|| self.theme_id())?;
         for _ in 0..8 {
             match cur {
                 // Theme.Light, .NoTitleBar, .NoTitleBar.Fullscreen,
@@ -1204,13 +1278,13 @@ impl ApkResources {
     }
 
     fn dimension(&self, attr: &Attribute) -> Option<i32> {
-        if let Some(px) = attr.as_dimension_px_density(self.density) {
+        if let Some(px) = self.size_px(attr.data_type, attr.data) {
             return Some(px.round() as i32);
         }
         if let Some(reference) = attr.as_reference() {
             if let Some(value) = self.resolve_value(reference) {
                 if value.data_type == 0x05 {
-                    return Some(res::complex_dimension_px(value.data, self.density).round() as i32);
+                    return Some(self.size_px(0x05, value.data).unwrap_or(0.0).round() as i32);
                 }
             }
         }
@@ -1238,7 +1312,7 @@ impl ApkResources {
         let mut out = Vec::with_capacity(el.children.len());
         for child in &el.children {
             let node = self.convert(child, pool);
-            if self.modern && node.is_merge && child.name == "include" {
+            if (self.modern || asteroid_vm::gui::mini()) && node.is_merge && child.name == "include" {
                 out.extend(node.children);
             } else {
                 out.push(node);
@@ -1363,7 +1437,11 @@ impl ApkResources {
         node.raw_attrs = el
             .attributes
             .iter()
-            .filter_map(|a| a.resource_id.map(|id| (id, a.data as i32, a.data_type)))
+            .filter_map(|a| a.resource_id.map(|id| match (id, self.size_px(a.data_type, a.data)) {
+                // El sitio de un `AbsoluteLayout`, ya en píxeles de esta pantalla.
+                (0x0101_017f | 0x0101_0180, Some(px)) => (id, px.round() as i32, 0x10),
+                _ => (id, a.data as i32, a.data_type),
+            }))
             .collect();
         node.raw_strings = el
             .attributes
@@ -1394,8 +1472,24 @@ impl ApkResources {
         if let Some(a) = el.attr("textAllCaps") { node.all_caps = a.as_int().unwrap_or(0) != 0; }
         // Style first, explicit layout attributes override it.
         let mut effective: Vec<Attribute> = Vec::new();
+        // El aspecto de serie, del tema: buttonStyle y spinnerStyle.
+        if mini_system(1).is_some() {
+            let look = match el.name.as_str() { "Button" => 0x0101_0048, "Spinner" => 0x0101_0081, _ => 0 };
+            if let Some(v) = self.theme_attribute(look).filter(|v| look != 0 && v.data_type == 0x01) {
+                effective.extend(self.style_attributes(v.data, 0));
+            }
+        }
         if let Some(style_id) = self.style_of(el) {
             effective.extend(self.style_attributes(style_id, 0));
+        }
+        // El estilo puede traer su textAppearance: va por debajo de él.
+        if mini_system(1).is_some() {
+            let look = el.attr("textAppearance").or_else(|| effective.iter().rev().find(|a| a.name == "textAppearance"));
+            if let Some(id) = look.and_then(|a| self.deref_attr(a).as_reference()) {
+                let mut under = self.style_attributes(id, 0);
+                under.append(&mut effective);
+                effective = under;
+            }
         }
         // textAppearance is a style applied to text attributes.
         if let Some(style_id) = el.attr("textAppearance").and_then(|a| a.as_reference()) {
@@ -1473,7 +1567,7 @@ impl ApkResources {
                     // sp/dp values are already sp, px converts back.
                     if let Some((value, unit)) = attr.as_dimension_raw() {
                         node.text_size_sp = match unit {
-                            0 => value / self.density, // px -> sp
+                            0 => value * self.px / self.density, // px -> sp
                             3 => value * 160.0 / 72.0,
                             4 => value * 160.0,
                             5 => value * 160.0 / 25.4,
@@ -1482,7 +1576,7 @@ impl ApkResources {
                     } else if let Some(reference) = attr.as_reference() {
                         if let Some(value) = self.resolve_value(reference) {
                             if value.data_type == 0x05 {
-                                let px = res::complex_dimension_px(value.data, self.density);
+                                let px = self.size_px(0x05, value.data).unwrap_or(0.0);
                                 node.text_size_sp = px / self.density;
                             }
                         }
@@ -1504,6 +1598,7 @@ impl ApkResources {
                 "textStyle" => {
                     node.bold = attr.as_int().unwrap_or(0) & 1 != 0;
                 }
+                "textScaleX" if res::mini() => node.text_scale_x = attr.as_float().unwrap_or(1.0),
                 "shadowColor" => {
                     let c = attr.as_color().or_else(|| {
                         attr.as_reference()
@@ -1515,15 +1610,15 @@ impl ApkResources {
                     }
                 }
                 "shadowDx" => {
-                    let v = attr.as_float().map(|f| f * self.density).or_else(|| attr.as_dimension_px_density(self.density)).unwrap_or(0.0);
+                    let v = attr.as_float().map(|f| f * self.density).or_else(|| self.size_px(attr.data_type, attr.data)).unwrap_or(0.0);
                     node.text_shadow.get_or_insert(TextShadow { radius: 0.0, dx: 0.0, dy: 0.0, color: 0xff00_0000 }).dx = v;
                 }
                 "shadowDy" => {
-                    let v = attr.as_float().map(|f| f * self.density).or_else(|| attr.as_dimension_px_density(self.density)).unwrap_or(0.0);
+                    let v = attr.as_float().map(|f| f * self.density).or_else(|| self.size_px(attr.data_type, attr.data)).unwrap_or(0.0);
                     node.text_shadow.get_or_insert(TextShadow { radius: 0.0, dx: 0.0, dy: 0.0, color: 0xff00_0000 }).dy = v;
                 }
                 "shadowRadius" => {
-                    let v = attr.as_float().map(|f| f * self.density).or_else(|| attr.as_dimension_px_density(self.density)).unwrap_or(0.0);
+                    let v = attr.as_float().map(|f| f * self.density).or_else(|| self.size_px(attr.data_type, attr.data)).unwrap_or(0.0);
                     node.text_shadow.get_or_insert(TextShadow { radius: 0.0, dx: 0.0, dy: 0.0, color: 0xff00_0000 }).radius = v;
                 }
                 "visibility" => {
@@ -1639,6 +1734,7 @@ impl ApkResources {
                         node.relative_rules.push((attr.name.to_string(), v));
                     }
                 }
+                "password" if mini_system(1).is_some() => node.secret = attr.as_bool().unwrap_or(false),
                 "inputType" => node.secret = ViewNode::secret_input(attr.as_int().unwrap_or(0)),
                 "scrollbars" | "focusable" | "focusableInTouchMode"
                 | "maxLength" | "cursorVisible" | "selectAllOnFocus" => {}
@@ -1680,7 +1776,7 @@ impl ApkResources {
                 // Nine-patch marks are in source px; <shape> padding
                 // is already resolved to px.
                 img.nine_patch_padding()
-                    .map(|p| p.map(|v| (v as f32 * density).round() as i32))
+                    .map(|p| p.map(|v| if res::mini() { v } else { (v as f32 * density).round() as i32 }))
                     .or_else(|| img.shape_padding())
             }) {
                 node.padding = pad;

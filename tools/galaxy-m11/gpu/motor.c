@@ -16,7 +16,16 @@
 #include <EGL/eglext.h>
 #include <GLES3/gl3.h>
 #include <GLES2/gl2ext.h>
+#ifdef __ARM_NEON
+#include <arm_neon.h>
+#endif
 #include "orden.h"
+
+// VENTANA: teléfonos de Android 4 y 5. La pantalla es la ventana del sistema y
+// el lienzo, más pequeño, se agranda al enseñarlo. Sin cámara por la GPU.
+#if defined(__ANDROID__) && !defined(VENTANA)
+#define DIRECTO 1
+#endif
 
 #define BUFFERS 3
 static int W, H, salida_fd;
@@ -25,9 +34,9 @@ static void fin(const char *que) { fprintf(stderr, "motor: %s\n", que); _exit(1)
 
 #define FUNCIONES(F) F(glActiveTexture) F(glAttachShader) F(glBindBuffer) F(glBindFramebuffer) F(glBindTexture) F(glBindVertexArray) F(glBlendFunc) \
     F(glBufferData) F(glCheckFramebufferStatus) F(glClear) F(glClearColor) F(glCompileShader) F(glCreateProgram) F(glCreateShader) \
-    F(glDeleteTextures) F(glDisable) F(glDrawArraysInstanced) F(glEnable) F(glEnableVertexAttribArray) F(glFinish) F(glFlush) F(glFramebufferTexture2D) F(glGenBuffers) \
+    F(glDeleteTextures) F(glDeleteFramebuffers) F(glDisable) F(glDrawArraysInstanced) F(glEnable) F(glEnableVertexAttribArray) F(glFinish) F(glFlush) F(glFramebufferTexture2D) F(glGenBuffers) \
     F(glGenFramebuffers) F(glGenTextures) F(glGenVertexArrays) F(glGetError) F(glGetProgramiv) F(glGetShaderInfoLog) F(glGetString) F(glGetUniformLocation) \
-    F(glLinkProgram) F(glPixelStorei) F(glReadPixels) F(glShaderSource) F(glTexImage2D) F(glTexParameteri) F(glUniform1i) F(glUniform2f) F(glUseProgram) \
+    F(glLinkProgram) F(glPixelStorei) F(glReadPixels) F(glShaderSource) F(glTexImage2D) F(glTexParameteri) F(glUniform1i) F(glUniform2f) F(glUseProgram) F(glDepthFunc) F(glDepthMask) F(glGenRenderbuffers) F(glBindRenderbuffer) F(glRenderbufferStorage) F(glFramebufferRenderbuffer) F(glDeleteRenderbuffers) \
     F(glVertexAttribDivisor) F(glVertexAttribIPointer) F(glVertexAttribPointer) F(glViewport)
 #define DECLARA(n) static __typeof__(&n) p_##n;
 FUNCIONES(DECLARA)
@@ -35,7 +44,7 @@ FUNCIONES(DECLARA)
 
 // Un programa por clase de orden: en esta GPU, uno que sirva para todo tarda
 // diez veces más. El caro (formas) solo se usa donde hay curvas.
-enum { P_COLOR, P_IMAGEN, P_MASCARA, P_FORMA, P_CAPA, P_CAMARA, PROGRAMAS };
+enum { P_COLOR, P_IMAGEN, P_MASCARA, P_FORMA, P_CAPA, P_CAMARA, P_TRIANGULO, PROGRAMAS };
 #define CABEZA "#version 300 es\nprecision highp float; precision highp int;\n" \
 "layout(location=0) in uvec4 a; layout(location=1) in vec4 dst; layout(location=2) in vec4 clip; layout(location=3) in vec4 src;" \
 "layout(location=4) in vec4 dato; layout(location=5) in vec4 red; layout(location=6) in vec4 radio; uniform vec2 pantalla;" \
@@ -49,31 +58,40 @@ static const char *FUENTES[PROGRAMAS][2] = {
       "#version 300 es\nprecision mediump float; uniform sampler2D t; in highp vec2 u; flat in float k; out vec4 o; void main(){ vec4 c=texture(t,u); float a=c.a*k; o=vec4(c.bgr*a,a); }" },
     { CABEZA "uniform sampler2D t; out highp vec2 u; flat out mediump vec4 c; void main(){ vec2 p=punto(); vec4 i=tinta(); c=vec4(i.rgb*i.a,i.a); u=(src.xy+(p-dst.xy)*(src.zw-src.xy)/(dst.zw-dst.xy))/vec2(textureSize(t,0)); }",
       "#version 300 es\nprecision mediump float; uniform sampler2D t; in highp vec2 u; flat in vec4 c; out vec4 o; void main(){ o=c*texture(t,u).r; }" },
-    { CABEZA "flat out uint tipo; flat out vec4 color; flat out vec4 s, d, r, m; flat out float rr; out vec2 p; void main(){ p=punto(); tipo=a.x; color=tinta(); s=src; d=dato; m=dst; r=red; rr=radio.x; }",
+    // Sin «flat»: en la Adreno 320 un entero plano congela lo que va con él (p).
+    { CABEZA "out float clase; out vec4 color; out vec4 s, d, r, m; out float rr; out vec2 p; void main(){ p=punto(); clase=float(a.x); color=tinta(); s=src; d=dato; m=dst; r=red; rr=radio.x; }",
       "#version 300 es\nprecision highp float; precision highp int; precision highp sampler2D;"
-      "flat in uint tipo; flat in vec4 color; flat in vec4 s, d, r, m; flat in float rr; in vec2 p; uniform sampler2D t; out vec4 o;"
+      "in float clase; in vec4 color; in vec4 s, d, r, m; in float rr; in vec2 p; uniform sampler2D t; out vec4 o;"
       "float caja(vec2 p, vec4 b, float rad){ vec2 q=abs(p-(b.xy+b.zw)*.5)-(b.zw-b.xy)*.5+rad; return min(max(q.x,q.y),0.)+length(max(q,0.))-rad; }"
       "vec2 donde(){ return (s.xy+(p-m.xy)*(s.zw-s.xy)/(m.zw-m.xy))/vec2(textureSize(t,0)); }"
       "void main(){"
-      " float a=1.; vec4 c=color;"
-      " if(tipo==1u){ c=texture(t,donde()).bgra; a=d.z; }"
-      " else if(tipo==2u) a=texture(t,donde()).r;"
-      " else if(tipo==3u) a=clamp(.5-caja(p,s,d.x),0.,1.);"
-      " else if(tipo==4u){ float k=clamp(.5-caja(p,s,d.x)/(2.*d.y),0.,1.); a=k*k*(3.-2.*k); }"
-      " else if(tipo==5u) a=clamp(d.y*.5+.5-abs(length(p-s.xy)-d.x),0.,1.);"
-      " else if(tipo==6u){ vec2 e=s.zw-s.xy; float k=clamp(dot(p-s.xy,e)/max(dot(e,e),1e-6),0.,1.); a=clamp(d.y*.5+.5-length(p-s.xy-e*k),0.,1.); }"
-      " else if(tipo==7u){ c=texture(t,(mat2(s.xy,s.zw)*p+d.xy)/vec2(textureSize(t,0))); a=d.z; }"
+      " int tipo=int(clase+.5); float a=1.; vec4 c=color;"
+      " if(tipo==1){ c=texture(t,donde()).bgra; a=d.z; }"
+      " else if(tipo==2) a=texture(t,donde()).r;"
+      " else if(tipo==3) a=clamp(.5-caja(p,s,d.x),0.,1.);"
+      " else if(tipo==4){ float k=clamp(.5-caja(p,s,d.x)/(2.*d.y),0.,1.); a=k*k*(3.-2.*k); }"
+      " else if(tipo==5) a=clamp(d.y*.5+.5-abs(length(p-s.xy)-d.x),0.,1.);"
+      " else if(tipo==6){ vec2 e=s.zw-s.xy; float k=clamp(dot(p-s.xy,e)/max(dot(e,e),1e-6),0.,1.); a=clamp(d.y*.5+.5-length(p-s.xy-e*k),0.,1.); }"
+      " else if(tipo==7){ c=texture(t,(mat2(s.xy,s.zw)*p+d.xy)/vec2(textureSize(t,0))); a=d.z; }"
       " if(rr>0.) a*=clamp(.5-caja(p,r,rr),0.,1.);"
-      " if(tipo==7u) o=c*a; else { a*=c.a; o=vec4(c.rgb*a,a); } }" },
+      " if(tipo==7) o=c*a; else { a*=c.a; o=vec4(c.rgb*a,a); } }" },
     { CABEZA "uniform sampler2D t; out highp vec2 u; flat out mediump float k; void main(){ vec2 p=punto(); k=dato.z; u=(mat2(src.xy,src.zw)*p+dato.xy)/vec2(textureSize(t,0)); }",
       "#version 300 es\nprecision mediump float; uniform sampler2D t; in highp vec2 u; flat in float k; out vec4 o; void main(){ o=texture(t,u)*k; }" },
     // La matriz lleva de la esquina de `dst` a la imagen, de 0 a 1.
     { CABEZA "out highp vec2 u; flat out mediump float k; void main(){ vec2 p=punto(); k=dato.z; u=mat2(src.xy,src.zw)*(p-dst.xy)+dato.xy; }",
-#ifdef __ANDROID__
+#ifdef DIRECTO
       "#version 300 es\n#extension GL_OES_EGL_image_external_essl3 : require\nprecision mediump float; uniform samplerExternalOES t; in highp vec2 u; flat in float k; out vec4 o; void main(){ o=vec4(texture(t,u).rgb*k,k); }" },
 #else
       "#version 300 es\nprecision mediump float; in highp vec2 u; flat in float k; out vec4 o; void main(){ o=vec4(vec3(u,.5)*k,k); }" },
 #endif
+    // El vértice 3 de la tira repite el 2: no pinta nada. Sin nada `flat`: el
+    // controlador del Adreno 320 junta `u` con un entero fijo y la deja fija.
+    { CABEZA "uniform sampler2D t; out highp vec3 u; out mediump vec4 c; out highp vec4 r;"
+      "void main(){ int i=min(gl_VertexID,2); vec3 p=i==0?src.xyz:i==1?vec3(src.w,dato.xy):vec3(dato.zw,red.x); vec2 q=i==0?red.yz:i==1?vec2(red.w,radio.y):radio.zw;"
+      " float w=1./p.z; float z=i==0?dst.x:i==1?dst.y:dst.z; gl_Position=vec4((p.xy/pantalla*2.-1.)*w,(z*2.-1.)*w,w); u=vec3(q/vec2(textureSize(t,0)),float(a.w&7u)); c=tinta(); r=clip+vec4(.01,.01,-.01,-.01); }",
+      "#version 300 es\nprecision mediump float; precision highp int; uniform sampler2D t; in highp vec3 u; in vec4 c; in highp vec4 r; out vec4 o;"
+      "void main(){ int m=int(u.z+.5); highp vec2 p=gl_FragCoord.xy; if(p.x<r.x||p.y<r.y||p.x>=r.z||p.y>=r.w) discard;"
+      " vec4 x=m>=4?vec4(1):texture(t,u.xy).bgra; int k=m>=4?m-4:m; if(k==1) o=x*c; else { float a=k==0?1.:x.a*c.a; o=vec4(x.rgb*c.rgb*a,a); } }" },
 };
 static GLuint programa[PROGRAMAS];
 
@@ -117,22 +135,28 @@ static void crea_textura(GLuint t, int filtro) {
     p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 }
 
-#ifdef __ANDROID__
+#ifdef DIRECTO
 #include "panel.h"
 #include "camara_gpu.h"
 #else
 static void camara_mira(void) {}
 static void camara_devuelve(void) {}
+#ifdef VENTANA
+#include "ventana.h"
+#endif
 static void abre_panel(void) {
     for (int i = 0; i < BUFFERS; i++) { crea_textura(tex_lienzo[i], GL_LINEAR); p_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, W, H, 0, GL_RGBA, GL_UNSIGNED_BYTE, 0); }
 }
+#ifndef VENTANA
 static int ensena(int i) { return 0; }
 static void *egl_pantalla(void *egl) {
     EGLDisplay (*f)(EGLenum, void *, const EGLAttrib *) = dlsym(egl, "eglGetPlatformDisplay");
     return f ? f(0x31DD /* sin pantalla */, EGL_DEFAULT_DISPLAY, NULL) : EGL_NO_DISPLAY;
 }
 #endif
+#endif
 
+static GLuint vivo_textura(uint32_t id), tex_nada;
 static struct orden *lista; static uint32_t cuantas, sitio;
 static void anade(const struct orden *o) {
     if (cuantas == sitio) { sitio = sitio ? sitio * 2 : 1024; if (!(lista = realloc(lista, sitio * sizeof *lista))) fin("sin memoria"); }
@@ -180,7 +204,7 @@ static void reparte(const struct orden *o) {
 static struct capa_hecha { uint64_t clave; GLuint tex, fb; uint32_t uso; } capas[CAPAS];
 static uint32_t cuadro_n; static GLuint capa_tex[256]; static uint32_t pintadas;
 
-static int clase(const struct orden *o) { return o->tipo == CAMARA ? P_CAMARA : o->radio[0] > 0 ? P_FORMA : o->tipo <= MASCARA ? (int)o->tipo : o->tipo == CAPA ? P_CAPA : o->tipo == CAMARA ? P_CAMARA : P_FORMA; }
+static int clase(const struct orden *o) { return o->tipo == TRIANGULO ? P_TRIANGULO : o->tipo == CAMARA ? P_CAMARA : o->radio[0] > 0 ? P_FORMA : o->tipo <= MASCARA ? (int)o->tipo : o->tipo == CAPA || o->tipo == VIVO ? P_CAPA : o->tipo == CAMARA ? P_CAMARA : P_FORMA; }
 static int tapa_todo(const struct orden *o, int usa) { return (usa == P_IMAGEN || usa == P_CAPA) && o->opaca && o->dato[2] >= 1; }
 
 static void cruza(const float *a, const float *b, float *r) {
@@ -193,6 +217,8 @@ static void destapa(void) {
     float tapas[TAPAS][4]; int t = 0; uint32_t k = cuantas;
     for (uint32_t i = cuantas; i--;) {
         struct orden *o = &lista[i]; float r[4]; int oculta = 0;
+        // Un triángulo no dice dónde cae, y uno con profundidad puede tapar a otro.
+        if (o->tipo == TRIANGULO || (o->tipo == COLOR && o->opaca == 32)) { if (--k != i) lista[k] = *o; continue; }
         cruza(o->destino, o->recorte, r);
         for (int j = 0; j < t && !oculta; j++) oculta = r[0] >= tapas[j][0] && r[1] >= tapas[j][1] && r[2] <= tapas[j][2] && r[3] <= tapas[j][3];
         if (oculta || r[0] >= r[2] || r[1] >= r[3]) continue;
@@ -213,6 +239,20 @@ static void destapa(void) {
     cuantas -= k; memmove(lista, lista + k, cuantas * sizeof *lista);
 }
 
+// La profundidad, una para todos los lienzos: solo la pide OpenGL.
+static GLuint hondo; static int hondo_w, hondo_h;
+static void con_fondo(void) {
+    if (!hondo || hondo_w != W || hondo_h != H) {
+        if (hondo) p_glDeleteRenderbuffers(1, &hondo);
+        p_glGenRenderbuffers(1, &hondo); p_glBindRenderbuffer(GL_RENDERBUFFER, hondo);
+        p_glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, hondo_w = W, hondo_h = H);
+    }
+    p_glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, hondo);
+}
+static void borra_fondo(void) { p_glDepthMask(GL_TRUE); p_glClear(GL_DEPTH_BUFFER_BIT); }
+/// Cómo mira la profundidad una orden: función y si la apunta; 0, no la mira.
+static int mira(const struct orden *o) { return o->tipo == TRIANGULO && o->destino[3] > 0 ? (int)o->destino[3] << 1 | (o->opaca >> 3 & 1) : 0; }
+
 static void dibuja(GLuint donde, const struct orden *o, uint32_t n, float fondo) {
     cuantas = 0; for (uint32_t i = 0; i < n; i++) reparte(&o[i]);
     destapa();
@@ -221,23 +261,28 @@ static void dibuja(GLuint donde, const struct orden *o, uint32_t n, float fondo)
     p_glClearColor(0, 0, 0, fondo); p_glClear(GL_COLOR_BUFFER_BIT);
     if (!n) return;
     p_glBufferData(GL_ARRAY_BUFFER, n * sizeof *o, o, GL_STREAM_DRAW);
-    GLuint puesta = 0; int prog = -1, mezcla = -1;
+    GLuint puesta = 0; int prog = -1, mezcla = -1, hay = 0, visto = 0;
+    for (uint32_t i = 0; i < n && !hay; i++) hay = mira(&o[i]);
+    if (hay) { con_fondo(); borra_fondo(); }
     for (uint32_t i = 0; i < n;) {
         // Seguidas mientras no cambie el programa ni la textura.
-        int usa = clase(&o[i]), tapa = tapa_todo(&o[i], usa); GLuint quiere = 0; uint32_t j = i;
+        int usa = clase(&o[i]), tapa = tapa_todo(&o[i], usa), ve = mira(&o[i]); GLuint quiere = 0; uint32_t j = i;
+        if (hay && o[i].tipo == COLOR && o[i].opaca == 32) { borra_fondo(); visto = -1; }
         for (; j < n; j++) {
-            if (clase(&o[j]) != usa || tapa_todo(&o[j], usa) != tapa) break;
+            if (clase(&o[j]) != usa || tapa_todo(&o[j], usa) != tapa || mira(&o[j]) != ve || (j > i && o[j].tipo == COLOR && o[j].opaca == 32)) break;
             GLuint g = 0;
             if (o[j].tipo == CAPA) g = capa_tex[o[j].textura & 255];
-            else if (o[j].tipo == IMAGEN || o[j].tipo == MASCARA) { struct tex *e = busca(o[j].textura); g = e ? e->gl : 0; }
+            else if (o[j].tipo == VIVO) { if (!(g = vivo_textura(o[j].textura))) g = tex_nada; }
+            else if (o[j].tipo == IMAGEN || o[j].tipo == MASCARA || (o[j].tipo == TRIANGULO && o[j].textura)) { struct tex *e = busca(o[j].textura); g = e ? e->gl : 0; }
             else continue;
             if (quiere && g != quiere) break;
             quiere = g;
         }
-#ifdef __ANDROID__
+#ifdef DIRECTO
         // Sin imagen todavía se ve el fondo.
         if (usa == P_CAMARA) { GLuint t = camara_textura(); if (!t) { i = j; continue; } p_glBindTexture(GL_TEXTURE_EXTERNAL_OES, t); }
 #endif
+        if (ve != visto) { if ((visto = ve)) { p_glEnable(GL_DEPTH_TEST); p_glDepthFunc(ve >> 1); p_glDepthMask(ve & 1); } else p_glDisable(GL_DEPTH_TEST); }
         if (usa != prog) p_glUseProgram(programa[prog = usa]);
         if (tapa == mezcla || mezcla < 0) { if ((mezcla = !tapa)) p_glEnable(GL_BLEND); else p_glDisable(GL_BLEND); }
         if (quiere && quiere != puesta) { p_glBindTexture(GL_TEXTURE_2D, quiere); puesta = quiere; }
@@ -248,6 +293,7 @@ static void dibuja(GLuint donde, const struct orden *o, uint32_t n, float fondo)
         p_glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, j - i);
         i = j;
     }
+    if (hay) { p_glDisable(GL_DEPTH_TEST); p_glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 0); }
 }
 
 static int capa(uint64_t clave, uint32_t indice, const struct orden *o, uint32_t n) {
@@ -286,12 +332,16 @@ static int cuadro(const char *b, size_t n) {
     return 1;
 }
 
+#ifdef VENTANA
+#include "directo.h"
+#endif
+#include "gles.h"
 // El envío a la pantalla va en su hilo: mientras espera al panel, la GPU ya
 // dibuja el siguiente. Un lienzo se ve, otro espera y otro se dibuja.
 static pthread_mutex_t cerrojo = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t aviso = PTHREAD_COND_INITIALIZER;
 static int pendiente = -1, fallo;
-static void *panel_hilo(void *nada) {
+__attribute__((unused)) static void *panel_hilo(void *nada) {
     (void)nada;
     pthread_mutex_lock(&cerrojo);
     for (;;) {
@@ -303,7 +353,7 @@ static void *panel_hilo(void *nada) {
     return NULL;
 }
 /// Entrega un lienzo; espera a que el anterior haya llegado al panel.
-static int entrega_lienzo(int i) {
+__attribute__((unused)) static int entrega_lienzo(int i) {
     pthread_mutex_lock(&cerrojo);
     while (pendiente >= 0) pthread_cond_wait(&aviso, &cerrojo);
     pendiente = i; int mal = fallo; pthread_cond_broadcast(&aviso); pthread_mutex_unlock(&cerrojo);
@@ -315,6 +365,14 @@ static int entrega_lienzo(int i) {
 #endif
 #ifdef CAIDA
 #include "caida.h"
+#endif
+
+#ifdef VENTANA
+#define ENTREGA ensena
+#define TIPO EGL_WINDOW_BIT
+#else
+#define ENTREGA entrega_lienzo
+#define TIPO EGL_PBUFFER_BIT
 #endif
 
 int main(int argc, char **argv) {
@@ -343,6 +401,8 @@ int main(int argc, char **argv) {
 #define E(n) __typeof__(&n) p_##n = (__typeof__(&n))dlsym(egl, #n); if (!p_##n) fin("falta " #n);
     E(eglGetDisplay) E(eglInitialize) E(eglChooseConfig) E(eglCreateContext) E(eglMakeCurrent) E(eglBindAPI)
     FUNCIONES(CARGA)
+#define CARGA_E(n) if (!(e_##n = (__typeof__(&n))dlsym(gl, #n))) fin("falta " #n);
+    GLES_F(CARGA_E)
 #ifdef __ANDROID__
     EGLDisplay d = p_eglGetDisplay(EGL_DEFAULT_DISPLAY);
 #else
@@ -350,9 +410,14 @@ int main(int argc, char **argv) {
 #endif
     if (!p_eglInitialize(d, 0, 0)) fin("eglInitialize");
     p_eglBindAPI(EGL_OPENGL_ES_API);
-    EGLint ca[] = { EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT_KHR, EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_ALPHA_SIZE, 8, EGL_NONE }, n = 0, xa[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE };
+    EGLint ca[] = { EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT_KHR, EGL_SURFACE_TYPE, TIPO, EGL_ALPHA_SIZE, 8, EGL_NONE }, n = 0, xa[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE };
     EGLConfig c; if (!p_eglChooseConfig(d, ca, &c, 1, &n) || !n) fin("eglChooseConfig");
-    EGLContext x = p_eglCreateContext(d, c, 0, xa); if (!x || !p_eglMakeCurrent(d, 0, 0, x)) fin("sin contexto");
+    EGLContext x = p_eglCreateContext(d, c, 0, xa); if (!x) fin("sin contexto");
+#ifdef VENTANA
+    abre_ventana(egl, d, c, x);
+#else
+    if (!p_eglMakeCurrent(d, 0, 0, x)) fin("sin contexto");
+#endif
     fprintf(stderr, "motor: %s\n", p_glGetString(GL_RENDERER));
 
     for (int q = 0; q < PROGRAMAS; q++) {
@@ -373,7 +438,7 @@ int main(int argc, char **argv) {
 #ifdef CAIDA
     _exit(caida(egl, d, par[0], hija));
 #endif
-#ifdef __ANDROID__
+#ifdef DIRECTO
     abre_panel(d, egl); camara_abre(egl, d);
 #else
     abre_panel();
@@ -382,7 +447,16 @@ int main(int argc, char **argv) {
         p_glBindFramebuffer(GL_FRAMEBUFFER, lienzo[i]); p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex_lienzo[i], 0);
         if (p_glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) fin("lienzo incompleto");
     }
+#ifdef VENTANA
+    prepara_pantalla();
+#else
     pthread_t hilo; if (pthread_create(&hilo, 0, panel_hilo, 0)) fin("sin hilo de pantalla");
+#endif
+    g_x = x; g_c = c; g_d = d; g_crea = (__typeof__(g_crea))dlsym(egl, "eglCreateContext"); g_usa = (__typeof__(g_usa))dlsym(egl, "eglMakeCurrent"); g_borra = (__typeof__(g_borra))dlsym(egl, "eglDestroyContext");
+#ifdef VENTANA
+    g_s = v_s;
+#endif
+    { uint32_t negro = 0; p_glGenTextures(1, &tex_nada); crea_textura(tex_nada, GL_LINEAR); p_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, &negro); }
     manda(R_LISTO, 0, 0);
 
     uint32_t m[2]; char *b = NULL; size_t hay = 0;
@@ -399,13 +473,30 @@ int main(int argc, char **argv) {
         } else if (m[0] == M_BORRA && m[1] == 4) {
             struct tex *e = busca(u[0]); if (e && e->gl) { p_glDeleteTextures(1, &e->gl); e->gl = 0; }
         } else if (m[0] == M_CUADRO && m[1] >= 12) {
-            double a = us(); camara_mira(); if (!cuadro(b, m[1])) fin("fotograma mal formado"); p_glFinish(); camara_devuelve(); double g = us();
-            int mal = entrega_lienzo(turno); ultimo = turno; turno = (turno + 1) % BUFFERS;
+            double a = us(); camara_mira(); if (!cuadro(b, m[1])) fin("fotograma mal formado");
+#ifdef VENTANA
+            if (dp.listo) { double g = dp_ensena(turno); ultimo = turno; turno = (turno + 1) % BUFFERS; uint32_t r[4] = { u[0], g - a, us() - a, 0 }; manda(R_CUADRO, r, sizeof r); continue; }
+#endif
+            p_glFinish(); camara_devuelve(); double g = us();
+            int mal = ENTREGA(turno); ultimo = turno; turno = (turno + 1) % BUFFERS;
             uint32_t r[4] = { u[0], g - a, us() - a, mal }; manda(R_CUADRO, r, sizeof r);
 #ifdef DEMO
             double ya = us(); if (!cuantos) t_ini = ya; else { t_gpu += g - a; if (cuantos > 5) { if (ya - t_ant > peor) peor = ya - t_ant; lentos += ya - t_ant > 17500; } }
             t_ant = ya; cuantos++; if (mal) fprintf(stderr, "motor: panel %s\n", strerror(mal));
 #endif
+#ifdef VENTANA
+        } else if (m[0] == M_CALLA) { callado = 1;
+        } else if (m[0] == M_PANEL) { uint32_t r = dp_abre(); callado = 1; manda(R_PANEL, &r, 4);
+        } else if (m[0] == M_GIRO && m[1] == 12) {
+            // El lienzo pasa a medir otra cosa: lo hecho con el tamaño de antes no sirve.
+            if (!u[0] || !u[1] || u[0] > 4096 || u[1] > 4096) fin("tamaño imposible");
+            W = u[0]; H = u[1]; giro = u[2]; ultimo = -1;
+            for (int i = 0; i < CAPAS; i++) if (capas[i].tex) { p_glDeleteFramebuffers(1, &capas[i].fb); p_glDeleteTextures(1, &capas[i].tex); capas[i] = (struct capa_hecha){ 0 }; }
+            abre_panel();
+            for (int q = 0; q < PROGRAMAS; q++) { p_glUseProgram(programa[q]); p_glUniform2f(p_glGetUniformLocation(programa[q], "pantalla"), W, H); }
+#endif
+        } else if (m[0] == M_VIVO && m[1] >= 12) { g_abre(u[0], u[1], u[2], u + 3, m[1] / 4 - 3);
+        } else if (m[0] == M_GLES && m[1] >= 4) { g_cuadro(u[0], u + 1, m[1] / 4 - 1);
         } else if (m[0] == M_LEE) {
             char *z = calloc(W * H, 4); if (!z) fin("sin memoria");
             if (ultimo >= 0) { p_glBindFramebuffer(GL_FRAMEBUFFER, lienzo[ultimo]); p_glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, z); }

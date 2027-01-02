@@ -526,7 +526,7 @@ mod tests {
 
     #[test]
     fn round_trip_in_pieces() {
-        let data: Vec<u8> = (0..120_000u32).map(|i| (i * i >> 7) as u8 ^ (i % 13) as u8).collect();
+        let data: Vec<u8> = (0..120_000u32).map(|i| (i.wrapping_mul(i) >> 7) as u8 ^ (i % 13) as u8).collect();
         for raw in [false, true] {
             for size in [1usize, 5, 40_000, 120_000] {
                 let slice = &data[..size];

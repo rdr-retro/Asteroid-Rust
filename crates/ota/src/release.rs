@@ -122,10 +122,14 @@ pub(crate) mod tests {
 
     #[test]
     fn only_the_exact_name_counts() {
-        assert_eq!(tag_version("asteroid-ota-galaxy-m11-v66"), Some(66));
-        for bad in ["v66", "asteroid-ota-galaxy-m11-v", "asteroid-ota-galaxy-m11-v066", "asteroid-ota-galaxy-m11-v66-beta", "asteroid-ota-galaxy-m11-v+6",
-            "asteroid-ota-galaxy-m12-v66", "Asteroid-ota-galaxy-m11-v66", " asteroid-ota-galaxy-m11-v66", "asteroid-ota-galaxy-m11-v66\n", "asteroid-ota-galaxy-m11-v99999999999"] {
-            assert_eq!(tag_version(bad), None, "{bad:?}");
+        assert_eq!(tag_version(&format!("{PREFIX}66")), Some(66));
+        for bad in [
+            "v66".into(), PREFIX.into(), format!("{PREFIX}066"), format!("{PREFIX}66-beta"),
+            format!("{PREFIX}+6"), "asteroid-ota-galaxy-m12-v66".into(),
+            format!(" {}66", PREFIX), format!("{PREFIX}66\n"), format!("{PREFIX}99999999999"),
+            if cfg!(feature = "s3mini") { "asteroid-ota-galaxy-m11-v66" } else { "asteroid-ota-galaxy-s3mini-v66" }.into(),
+        ] {
+            assert_eq!(tag_version(&bad), None, "{bad:?}");
         }
     }
 

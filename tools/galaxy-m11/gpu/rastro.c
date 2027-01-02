@@ -10,6 +10,10 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#ifndef CHIP
+#define CHIP "msm8953"
+#endif
+
 // Callado salvo con RASTRO puesto, y nunca por la salida: por ahí contesta el motor.
 static int rastro = -1;
 static void di(const char *f, ...) {
@@ -39,5 +43,8 @@ int __android_log_write(int p, const char *t, const char *m) { di("  log %s: %s\
 int __android_log_buf_print(int b, int p, const char *t, const char *f, ...) { va_list a; va_start(a, f); __android_log_vprint(p, t, f, a); va_end(a); return 1; }
 int property_get(const char *k, char *v, const char *d) {
     // Sin el servicio de propiedades de Android, el chip hay que decirlo aquí.
-    if (!strcmp(k, "ro.board.platform") || !strcmp(k, "ro.hardware.gralloc")) d = "msm8953";
+    if (!strcmp(k, "ro.board.platform") || !strcmp(k, "ro.hardware.gralloc")) d = getenv("CHIP") ? getenv("CHIP") : CHIP;
+    // Las imágenes de la ventana, en la memoria que lee la pantalla: sin esto,
+    // este gralloc las pone aparte y se ve negro.
+    if (!strcmp(k, "debug.gralloc.map_fb_memory")) d = "1";
     strcpy(v, d ? d : ""); di("  prop %s -> %s\n", k, v); return strlen(v); }

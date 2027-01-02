@@ -83,6 +83,34 @@ fn wanted(uri: &str) -> Option<(Option<bool>, Option<i64>)> {
     Some((kind, p.last().and_then(|v| v.parse().ok())))
 }
 
+/// La consulta tal cual en SQLite: el MediaStore de Android 2.2 pega los trozos
+/// que le dan, y las apps cuelan ahí `GROUP BY` y funciones.
+#[cfg(feature = "sqlite")]
+fn sql_rows(rows: Vec<Vec<CursorCell>>, projection: &[String], selection: &str, args: &[String], sort: &str) -> rusqlite::Result<(Vec<String>, Vec<Vec<CursorCell>>)> {
+    use rusqlite::types::{Value, ValueRef};
+    let db = rusqlite::Connection::open_in_memory()?;
+    db.execute(&format!("CREATE TABLE media ({})", COLUMNS.join(",")), [])?;
+    {
+        let mut add = db.prepare(&format!("INSERT INTO media VALUES ({})", vec!["?"; COLUMNS.len()].join(",")))?;
+        for r in rows {
+            add.execute(rusqlite::params_from_iter(r.into_iter().map(|c| match c { CursorCell::Int(n) => Value::Integer(n), CursorCell::Text(t) => Value::Text(t), CursorCell::Real(v) => Value::Real(v), _ => Value::Null })))?;
+        }
+    }
+    let mut sql = format!("SELECT {} FROM media", if projection.is_empty() { "*".into() } else { projection.join(",") });
+    if !selection.is_empty() { sql.push_str(&format!(" WHERE ({selection})")); }
+    if !sort.is_empty() { sql.push_str(&format!(" ORDER BY {sort}")); }
+    let mut q = db.prepare(&sql)?;
+    let names: Vec<String> = q.column_names().into_iter().map(String::from).collect();
+    let n = names.len();
+    let rows = q.query_map(rusqlite::params_from_iter(args), |r| (0..n).map(|i| Ok(match r.get_ref(i)? {
+        ValueRef::Integer(v) => CursorCell::Int(v),
+        ValueRef::Text(t) => CursorCell::Text(String::from_utf8_lossy(t).into_owned()),
+        ValueRef::Real(v) => CursorCell::Real(v),
+        _ => CursorCell::Null,
+    })).collect())?.collect::<rusqlite::Result<_>>()?;
+    Ok((names, rows))
+}
+
 impl Vm {
     fn photos_file(&self) -> PathBuf { self.data_root().join("system").join("fotos.txt") }
 
@@ -118,6 +146,8 @@ impl Vm {
             all.push(Item { id: next, video, path: f.clone(), mime: mime.into(), taken: when * 1000, added: when, ..Default::default() });
             next += 1;
         }
+        // En Android 2.2 no hay «a medias»: en cuanto está escrito, se ve.
+        if self.mini() { for i in all.iter_mut().filter(|i| i.pending && std::fs::metadata(&i.path).is_ok_and(|m| m.len() > 0)) { i.pending = false; } }
         for i in all.iter_mut().filter(|i| !i.pending) {
             let size = std::fs::metadata(&i.path).map_or(0, |m| m.len() as i64);
             if size == i.size { continue; }
@@ -128,10 +158,11 @@ impl Vm {
         all
     }
 
-    fn may_change(&self, i: &Item) -> bool { self.package_name.as_deref().is_some_and(|p| p == i.owner || p == GALLERY) }
+    fn may_change(&self, i: &Item) -> bool { // En Android 2.2 las fotos son de todos.
+        self.mini() || self.package_name.as_deref().is_some_and(|p| p == i.owner || p == GALLERY) }
 
     pub(crate) fn photos_query(&mut self, uri: &str, projection: &[String], selection: &str, sel_args: &[String], sort: &str) -> Option<Result<u32, VmError>> {
-        if self.api_profile != ApiProfile::Android17 { return None; }
+        if self.api_profile != ApiProfile::Android17 && !self.mini() { return None; }
         let (kind, id) = wanted(uri)?;
         let me = self.package_name.clone().unwrap_or_default();
         let root = self.storage_root();
@@ -141,10 +172,12 @@ impl Vm {
                 let text = |s: &str| CursorCell::Text(s.to_string());
                 let name = i.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
                 let folder = i.path.parent().unwrap_or(&root);
+                // Las apps del Mini calculan ellas mismas el número de la carpeta de la cámara.
+                let seen = |p: &Path| match p.strip_prefix(&root) { Ok(rest) if self.mini() => format!("/mnt/sdcard/{}", rest.display()), _ => p.to_string_lossy().into_owned() };
                 let int = |v: i64| CursorCell::Int(v);
                 COLUMNS.iter().map(|c| match *c {
                     "_id" => int(i.id),
-                    "_data" => text(&i.path.to_string_lossy()),
+                    "_data" => text(&seen(&i.path)),
                     "_display_name" => text(&name),
                     "title" => text(name.rsplit_once('.').map_or(name.as_str(), |n| n.0)),
                     "mime_type" => text(&i.mime),
@@ -156,16 +189,27 @@ impl Vm {
                     "width" => int(i.width as i64),
                     "height" => int(i.height as i64),
                     "orientation" => int(i.turn as i64),
-                    "bucket_id" => int(folder.to_string_lossy().to_lowercase().encode_utf16().fold(0i32, |h, c| h.wrapping_mul(31).wrapping_add(c as i32)) as i64),
+                    "bucket_id" => int(seen(folder).to_lowercase().encode_utf16().fold(0i32, |h, c| h.wrapping_mul(31).wrapping_add(c as i32)) as i64),
                     "bucket_display_name" => text(&folder.file_name().unwrap_or_default().to_string_lossy()),
                     "relative_path" => text(&format!("{}/", folder.strip_prefix(&root).unwrap_or(folder).display())),
                     "is_pending" => int(i.pending as i64),
                     "owner_package_name" if !i.owner.is_empty() => text(&i.owner),
                     "resolution" if i.width > 0 => text(&format!("{}×{}", i.width, i.height)),
+                    "duration" if i.video && self.mini() => int(crate::film::Reader::open(&i.path).map_or(0, |r| r.length as i64)),
                     "is_trashed" | "is_favorite" | "duration" | "mini_thumb_magic" => int(0),
                     _ => CursorCell::Null,
                 }).collect()
             }).collect();
+        #[cfg(feature = "sqlite")]
+        if self.mini() {
+            return Some(match sql_rows(rows, projection, selection, sel_args, sort) {
+                Ok((names, rows)) => {
+                    self.log_framework(format!("MediaStore: {uri}: {} filas", rows.len()));
+                    self.make_cursor(names, rows)
+                }
+                Err(e) => Err(VmError::Throw("Landroid/database/sqlite/SQLiteException;".into(), e.to_string())),
+            });
+        }
         let columns: Vec<String> = COLUMNS.iter().map(|c| c.to_string()).collect();
         let rows = Self::filter_sort_rows(&columns, rows, selection, sel_args, sort);
         self.log_framework(format!("MediaStore: {uri}: {} archivos", rows.len()));
@@ -174,7 +218,7 @@ impl Vm {
 
     /// Archivo de un elemento, si quien pregunta puede verlo (o escribirlo).
     pub(crate) fn photo_path(&mut self, uri: &str, write: bool) -> Option<Result<PathBuf, VmError>> {
-        if self.api_profile != ApiProfile::Android17 { return None; }
+        if self.api_profile != ApiProfile::Android17 && !self.mini() { return None; }
         let (_, Some(id)) = wanted(uri)? else { return None };
         let item = self.photos().into_iter().find(|i| i.id == id)?;
         if (write || item.pending) && !self.may_change(&item) { return Some(Err(self.photo_denied(uri))); }
@@ -196,6 +240,15 @@ impl Vm {
         let mut all = self.photos();
         let changed = match name {
             "insert" => {
+                // En Android 2.2 quien inserta ya ha hecho el archivo y dice cuál es.
+                let made = word("_data").filter(|_| self.mini()).map(|p| self.host_path_for(&p));
+                if let Some(i) = made.and_then(|p| all.iter_mut().find(|i| i.path == p)) {
+                    if let Some(t) = number("datetaken") { i.taken = t; }
+                    let base = format!("content://media/external/{}/media/{}", if i.video { "video" } else { "images" }, i.id);
+                    self.photos_save(&all);
+                    let s = self.alloc_string(&base);
+                    return Some(self.call_static_sig(URI, "parse", "(Ljava/lang/String;)Landroid/net/Uri;", &[s]));
+                }
                 let video = kind.unwrap_or_else(|| word("mime_type").is_some_and(|m| m.starts_with("video/")));
                 let mime = word("mime_type").filter(|m| !m.contains(['\t', '\n'])).unwrap_or_else(|| if video { "video/mp4" } else { "image/jpeg" }.into());
                 let now = seconds(Ok(std::time::SystemTime::now()));
@@ -262,6 +315,15 @@ impl Vm {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "sqlite")]
+    #[test]
+    fn agrupa_por_carpeta_como_la_galeria_de_froyo() {
+        let row = |id: i64, bucket: i64, taken: i64| COLUMNS.iter().map(|c| match *c { "_id" => CursorCell::Int(id), "bucket_id" => CursorCell::Int(bucket), "datetaken" => CursorCell::Int(taken), _ => CursorCell::Null }).collect();
+        let (_, rows) = sql_rows(vec![row(1, 7, 10), row(2, 7, 30), row(3, 9, 20)], &["bucket_id".into(), "MAX(datetaken), COUNT(*)".into()], "bucket_id!=0) GROUP BY (bucket_id ", &[], "bucket_id ASC").unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(matches!(rows[0][..], [CursorCell::Int(7), CursorCell::Int(30), CursorCell::Int(2)]));
+    }
 
     #[test]
     fn lee_el_tamano_y_el_giro_de_un_jpeg() {

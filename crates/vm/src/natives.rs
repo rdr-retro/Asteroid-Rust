@@ -1,5 +1,9 @@
 use super::*;
 
+mod parcel;
+
+mod timezone;
+
 #[allow(non_snake_case)]
 fn MAIN_THREAD_KEY() -> FieldKey {
     ("Ljava/lang/Thread;".to_string(), "a2:main".to_string(), "Ljava/lang/Thread;".to_string())
@@ -314,6 +318,15 @@ impl StrIndex {
 }
 
 const SUBLIST: &str = "Ljava/util/AbstractList$SubList;";
+
+/// Escribe en un `RandomAccessFile` abierto, en el momento: hay apps que no
+/// lo cierran nunca.
+pub(crate) fn raf_store(path: &str, at: usize, bytes: &[u8]) -> Result<(), VmError> {
+    use std::io::{Seek, Write};
+    std::fs::OpenOptions::new().write(true).open(path)
+        .and_then(|mut f| { f.seek(std::io::SeekFrom::Start(at as u64))?; f.write_all(bytes) })
+        .map_err(|e| VmError::Io(format!("{path}: {e}")))
+}
 
 impl Vm {
     /// Mutations of a subList view: applied to the backing list (which
@@ -5175,8 +5188,19 @@ impl Vm {
             "readLine" => {
                 let mut line = String::new();
                 let mut eof = false;
+                // El lector de debajo se busca una vez por línea, no por letra.
+                let class = self.object_class(inner).map(str::to_string);
+                let read = class.and_then(|c| self.find_method_declaring(&c, "read", "()I"));
                 loop {
-                    let r = if inner != 0 { self.call_instance(inner, "read", "()I", &[inner]).ok().and_then(|o| match o { Outcome::ReturnInt(v)=>Some(v), _=>None }).unwrap_or(-1) } else { -1 };
+                    let got = match &read {
+                        Some((at, m)) => {
+                            if matches!(m.kind, MethodKind::Code { .. }) { self.pending_trace = Some(TraceFrame::new(at, "read", "()I")); }
+                            self.exec_method(at, m, "()I", &[inner], 0)
+                        }
+                        None if inner != 0 => self.call_instance(inner, "read", "()I", &[inner]),
+                        None => Ok(Outcome::ReturnInt(-1)),
+                    };
+                    let r = if let Ok(Outcome::ReturnInt(v)) = got { v } else { -1 };
                     if r == -1 { eof = true; break; }
                     let c = r as u32;
                     if c == 0x0A_u32 { break; } // \n
@@ -5287,7 +5311,11 @@ impl Vm {
             // File.getPath
             self.call_instance(first, "getPath", "()Ljava/lang/String;", &[first]).ok().and_then(|o| match o { Outcome::ReturnObject(h)=>Some(h), _ => None }).and_then(|h| self.string_value(h)).unwrap_or("").to_string()
         } else { String::new() };
-        // read file bytes if exists
+        let path = self.host_path_for(&path).to_string_lossy().into_owned();
+        let write = self.string_value(args.get(2).copied().unwrap_or(0)).is_some_and(|m| m.contains('w'));
+        // Con "rw" el archivo se crea; con "r" tiene que existir.
+        let there = if write { std::fs::OpenOptions::new().create(true).append(true).open(&path).map(drop) } else { std::fs::metadata(&path).map(drop) };
+        if let Err(e) = there { return Err(VmError::Throw("Ljava/io/FileNotFoundException;".into(), format!("{path} ({e})"))); }
         let data = std::fs::read(&path).unwrap_or_default();
         let obj = self.heap.get_mut(receiver.wrapping_sub(1) as usize).ok_or(VmError::BadHandle { handle: receiver, pc })?;
         obj.kind = ObjectKind::RustRandomAccessFile { path, data, pos: 0 };
@@ -5325,9 +5353,10 @@ impl Vm {
         if receiver == 0 { return Err(VmError::NullPointer { pc }); }
         let b = (args.get(1).copied().unwrap_or(0) & 0xFF) as u8;
         let obj = self.heap.get_mut((receiver-1) as usize).ok_or(VmError::BadHandle { handle: receiver, pc })?;
-        if let ObjectKind::RustRandomAccessFile { data, pos, .. } = &mut obj.kind {
+        if let ObjectKind::RustRandomAccessFile { path, data, pos } = &mut obj.kind {
             if *pos >= data.len() { data.resize(*pos + 1, 0); }
             data[*pos] = b;
+            raf_store(path, *pos, &[b])?;
             *pos += 1;
             return Ok(Outcome::ReturnVoid);
         }
@@ -5349,8 +5378,9 @@ impl Vm {
         if receiver == 0 { return Err(VmError::NullPointer { pc }); }
         let newlen = wide_arg(args, 1) as usize;
         let obj = self.heap.get_mut((receiver-1) as usize).ok_or(VmError::BadHandle { handle: receiver, pc })?;
-        if let ObjectKind::RustRandomAccessFile { data, pos, .. } = &mut obj.kind {
+        if let ObjectKind::RustRandomAccessFile { path, data, pos } = &mut obj.kind {
             data.resize(newlen, 0);
+            std::fs::OpenOptions::new().write(true).open(&*path).and_then(|f| f.set_len(newlen as u64)).map_err(|e| VmError::Io(format!("{path}: {e}")))?;
             if *pos > newlen { *pos = newlen; }
             return Ok(Outcome::ReturnVoid);
         }
@@ -5360,12 +5390,7 @@ impl Vm {
     pub(super) fn native_raf_close(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
         let receiver = args.first().copied().unwrap_or(0);
         if receiver == 0 { return Err(VmError::NullPointer { pc }); }
-        // write back to file
-        let (path, data) = match self.object(receiver).map(|o| &o.kind) {
-            Some(ObjectKind::RustRandomAccessFile { path, data, .. }) => (path.clone(), data.clone()),
-            _ => return Ok(Outcome::ReturnVoid),
-        };
-        let _ = std::fs::write(&path, &data);
+        // Cada escritura ya fue al archivo.
         Ok(Outcome::ReturnVoid)
     }
 
@@ -5918,7 +5943,7 @@ impl Vm {
         if cmp == 0 {
             return self.cmp_handles(a, b);
         }
-        self.call_instance(cmp, "compare", "(Ljava/lang/Object;Ljava/lang/Object;)I", &[cmp, a, b])
+        self.call_comparator(cmp, a, b)
             .ok()
             .and_then(|o| match o { Outcome::ReturnInt(v) => Some(v), _ => None })
             .unwrap_or(0)
@@ -6485,6 +6510,7 @@ impl Vm {
         let receiver = args.first().copied().unwrap_or(0);
         const FT: &str = "Ljava/util/concurrent/FutureTask;";
         let is_future = self.class_assignable(self.object_class(receiver).unwrap_or(""), FT);
+        if name == "execute" && self.live_queue(args.get(1).copied().unwrap_or(0)) { return Ok(Outcome::ReturnVoid); }
         match name {
             // FutureTask(Callable) / FutureTask(Runnable[, result]): keep
             // the task; run() (or a get() before it) executes it once.
@@ -9469,6 +9495,10 @@ impl Vm {
                 Ok(Outcome::ReturnObject(h))
             }
             "printStackTrace" => {
+                if self.mini() {
+                    let why = self.describe_exception(args.first().copied().unwrap_or(0));
+                    self.log_framework(format!("excepción atrapada por la app: {why}"));
+                }
                 let text = self.throwable_stack_text(receiver);
                 if sig.contains("PrintWriter") || sig.contains("PrintStream") {
                     let target = args.get(1).copied().unwrap_or(0);
@@ -9592,45 +9622,45 @@ impl Vm {
         Ok(())
     }
 
+    // Trabajar sobre el búfer del Parcel. Copiarlo en cada primitivo hacía
+    // cuadrático el coste de serializar una lista.
     fn parcel_put(&mut self, h: u32, bytes: &[u8], pc: usize) -> Result<(), VmError> {
-        let (mut data, mut pos, mut size, mut capacity, has_objects, has_fds) =
-            self.parcel_take(h, pc)?;
-        let aligned = (pos + 3) & !3;
-        if aligned > data.len() {
-            data.resize(aligned, 0);
+        let obj = self.heap.get_mut(h.wrapping_sub(1) as usize).ok_or(VmError::BadHandle { handle: h, pc })?;
+        if !matches!(obj.kind, ObjectKind::RustParcel { .. }) {
+            obj.kind = ObjectKind::RustParcel {
+                data: Vec::new(), pos: 0, size: 0, capacity: 0, has_objects: false, has_fds: false,
+            };
         }
-        pos = aligned;
-        let end = pos + bytes.len();
-        if end > data.len() {
-            data.resize(end, 0);
-        }
-        data[pos..end].copy_from_slice(bytes);
-        pos = end;
-        let padded = (pos + 3) & !3;
+        let ObjectKind::RustParcel { data, pos, size, capacity, .. } = &mut obj.kind else { unreachable!() };
+        let start = (*pos + 3) & !3;
+        let end = start.checked_add(bytes.len()).filter(|&v| v <= i32::MAX as usize - 3)
+            .ok_or(VmError::BufferOverflow)?;
+        let padded = (end + 3) & !3;
         if padded > data.len() {
+            data.try_reserve(padded - data.len()).map_err(|_| VmError::BufferOverflow)?;
             data.resize(padded, 0);
         }
-        pos = padded;
-        size = size.max(pos);
-        capacity = capacity.max(data.len());
-        self.parcel_store(h, data, pos, size, capacity, has_objects, has_fds, pc)
+        data[start..end].copy_from_slice(bytes);
+        data[end..padded].fill(0);
+        *pos = padded;
+        *size = (*size).max(padded);
+        *capacity = (*capacity).max(data.len());
+        Ok(())
     }
 
     fn parcel_get(&mut self, h: u32, n: usize, pc: usize) -> Result<Vec<u8>, VmError> {
-        let (data, pos, size, capacity, has_objects, has_fds) = self.parcel_take(h, pc)?;
-        let aligned = (pos + 3) & !3;
-        let mut out = vec![0u8; n];
-        if aligned < size {
-            let avail = (size - aligned).min(n);
-            let from = aligned.min(data.len());
-            let to = (aligned + avail).min(data.len());
-            if to > from {
-                out[..to - from].copy_from_slice(&data[from..to]);
-            }
-        }
-        let new_pos = aligned + ((n + 3) & !3);
-        self.parcel_store(h, data, new_pos, size, capacity, has_objects, has_fds, pc)?;
-        Ok(out)
+        let obj = self.heap.get_mut(h.wrapping_sub(1) as usize).ok_or(VmError::BadHandle { handle: h, pc })?;
+        let ObjectKind::RustParcel { data, pos, size, .. } = &mut obj.kind else { return Err(VmError::BufferUnderflow) };
+        let start = (*pos + 3) & !3;
+        let end = start.checked_add(n).filter(|&v| v <= (*size).min(data.len()));
+        // El lector de primitivos de Android devuelve cero al final, sin
+        // mover la posición. Nunca reservar un bloque truncado según su largo.
+        let Some(end) = end else {
+            if n <= 16 { return Ok(vec![0; n]); }
+            return Err(VmError::BufferUnderflow);
+        };
+        *pos = (end + 3) & !3;
+        Ok(data[start..end].to_vec())
     }
 
     fn parcel_put_u32(&mut self, h: u32, v: u32, pc: usize) -> Result<(), VmError> {
@@ -9663,10 +9693,8 @@ impl Vm {
             return Ok(None);
         }
         let units = size_i as usize;
-        let (_, pos, size, _, _, _) = self.parcel_take(h, pc)?;
-        let aligned = (pos + 3) & !3;
-        if aligned + (units + 1) * 2 > size {
-            return Ok(None);
+        if units >= self.parcel_available(h) / 2 {
+            return Err(VmError::BufferUnderflow);
         }
         let raw = self.parcel_get(h, (units + 1) * 2, pc)?;
         let words: Vec<u16> = raw[..units * 2]
@@ -9721,7 +9749,14 @@ impl Vm {
                 self.field_write_word("Ljava/io/FileDescriptor;", "descriptor", "I", h, 0xFFFF_FFFF, pc)?;
                 return Ok(Outcome::ReturnObject(h));
             }
-            "closeFileDescriptor" => return Ok(Outcome::ReturnVoid),
+            "closeFileDescriptor" => {
+                // Los que abre `openFileDescriptor` en el Mini son de verdad.
+                let h = args.first().copied().unwrap_or(0);
+                if self.mini() && h != 0 {
+                    if self.raf_files.remove(&h).is_some() { self.set_obj_field(h, "Ljava/io/FileDescriptor;", "descriptor", "I", u32::MAX); }
+                }
+                return Ok(Outcome::ReturnVoid);
+            }
             _ => {}
         }
         let h = args.first().copied().unwrap_or(0);
@@ -9954,9 +9989,7 @@ impl Vm {
                 if len < 0 {
                     return Ok(Outcome::ReturnObject(0));
                 }
-                let (_, pos, size, _, _, _) = self.parcel_take(h, pc)?;
-                let aligned = (pos + 3) & !3;
-                if (len as usize) > size.saturating_sub(aligned) {
+                if (len as usize) > self.parcel_available(h) {
                     return Ok(Outcome::ReturnObject(0));
                 }
                 let bytes = self.parcel_get(h, len as usize, pc)?;
@@ -10009,7 +10042,7 @@ impl Vm {
                 self.field_write_word("Ljava/io/FileDescriptor;", "descriptor", "I", fh, fd_word, pc)?;
                 Ok(Outcome::ReturnObject(fh))
             }
-            _ => Err(VmError::NoSuchMethod(format!("Parcel.{name}"))),
+            _ => self.parcel_extended(args, name, pc),
         }
     }
 
@@ -12106,12 +12139,9 @@ impl Vm {
 
     /// Milisegundos que un `DateFormat` suma a UTC: su zona o la del aparato.
     pub(super) fn date_format_shift(&self, format: u32, class: &str, millis: i64) -> i64 {
-        let secs = millis.div_euclid(1000);
-        let own = self.tz_state(self.obj_field(format, class, "a2:zone", "Ljava/util/TimeZone;"));
-        1000 * match own {
-            Some((id, min)) => crate::localtime::zone(&id).map_or(min as i64 * 60, |z| z.at(secs).0 as i64),
-            None => crate::localtime::offset_min(secs) as i64 * 60,
-        }
+        let zone = self.obj_field(format, class, "a2:zone", "Ljava/util/TimeZone;");
+        self.timezone_offset(zone, millis).map(i64::from)
+            .unwrap_or_else(|| crate::localtime::offset_min(millis.div_euclid(1000)) as i64 * 60_000)
     }
 
     fn tz_state(&self, handle: u32) -> Option<(String, i32)> {
@@ -12441,49 +12471,6 @@ impl Vm {
                 Ok(Outcome::ReturnObject(h))
             }
             _ => Err(VmError::NoSuchMethod(format!("Calendar.{name}"))),
-        }
-    }
-
-    pub(super) fn native_timezone_fn(&mut self, args: &[u32], name: &str, pc: usize) -> Result<Outcome, VmError> {
-        match name {
-            "getDefault" => {
-                let h = self.new_timezone(crate::localtime::zone_id(), default_offset());
-                Ok(Outcome::ReturnObject(h))
-            }
-            "getTimeZone" => {
-                let id = self.receiver_string(args.first().copied().unwrap_or(0), pc)?;
-                let off = tz_parse_offset(&id);
-                let h = self.new_timezone(&id, off);
-                Ok(Outcome::ReturnObject(h))
-            }
-            _ => {
-                let receiver = args.first().copied().unwrap_or(0);
-                let (id, off) = self.tz_state(receiver).unwrap_or_default();
-                match name {
-                    "getID" => {
-                        let h = self.alloc_string(&id);
-                        Ok(Outcome::ReturnObject(h))
-                    }
-                    "toString" => {
-                        let h = self.alloc_string(&id);
-                        Ok(Outcome::ReturnObject(h))
-                    }
-                    "getRawOffset" => Ok(Outcome::ReturnInt(off * 60_000)),
-                    "getOffset" => Ok(Outcome::ReturnInt(off * 60_000)),
-                    "setRawOffset" => {
-                        let v = args.get(1).copied().unwrap_or(0) as i32;
-                        let obj = self
-                            .heap
-                            .get_mut(receiver.wrapping_sub(1) as usize)
-                            .ok_or(VmError::BadHandle { handle: receiver, pc })?;
-                        if let ObjectKind::RustTimeZone { offset_min, .. } = &mut obj.kind {
-                            *offset_min = v / 60_000;
-                        }
-                        Ok(Outcome::ReturnVoid)
-                    }
-                    _ => Err(VmError::NoSuchMethod(format!("TimeZone.{name}"))),
-                }
-            }
         }
     }
 
@@ -13756,16 +13743,7 @@ impl Vm {
                 if cmp == 0 {
                     self.native_arrays_sort(&[arr], "([Ljava/lang/Object;)V", pc)?;
                 } else {
-                    let mut handles: Vec<u32> = (0..n).map(|i| self.array_get_at(arr, i).unwrap() as u32).collect();
-                    for i in 1..n {
-                        let mut j = i;
-                        while j > 0 {
-                            let a = handles[j-1]; let b = handles[j];
-                            let r = self.call_instance(cmp, "compare", "(Ljava/lang/Object;Ljava/lang/Object;)I", &[cmp, a, b]).ok().and_then(|o| match o { Outcome::ReturnInt(v)=>Some(v), _=>None }).unwrap_or(0);
-                            if r > 0 { handles.swap(j-1, j); j -= 1; } else { break; }
-                        }
-                    }
-                    for (i, v) in handles.into_iter().enumerate() { self.array_set(arr, i as i32, v as u64, pc)?; }
+                    self.native_arrays_sort(&[arr, cmp], "([Ljava/lang/Object;Ljava/util/Comparator;)V", pc)?;
                 }
                 for i in 0..n {
                     let v = self.array_get_at(arr, i).unwrap() as u32;
@@ -13796,7 +13774,7 @@ impl Vm {
                             })
                             .unwrap_or(0)
                     } else {
-                        self.call_instance(cmp, "compare", "(Ljava/lang/Object;Ljava/lang/Object;)I", &[cmp, it, best])
+                        self.call_comparator(cmp, it, best)
                             .ok()
                             .and_then(|o| match o {
                                 Outcome::ReturnInt(v) => Some(v),
@@ -17756,7 +17734,9 @@ impl Vm {
                     _ => String::new(),
                 };
                 let ok = if other_path.is_empty() { false } else {
-                    std::fs::rename(p, self.host_path_for(&other_path)).is_ok()
+                    let to = self.host_path_for(&other_path);
+                    // En el teléfono todo es la misma tarjeta; aquí puede ser otro disco.
+                    std::fs::rename(p, &to).is_ok() || std::fs::metadata(p).is_ok_and(|m| m.is_file()) && std::fs::copy(p, &to).is_ok() && std::fs::remove_file(p).is_ok()
                 };
                 bool_out(ok)
             }
@@ -22040,6 +22020,10 @@ fn format_unsigned(u: u64, radix: i32) -> String {
                 .map(|f| format!("{}.{}", f.class_name(), f.method_name())).collect();
             eprintln!("WAIT[{}] on {:?} #{receiver}:\n    {}", self.current_thread, self.object_class(receiver), frames.join("\n    "));
         }
+        // Espera a su hilo de dibujo, que aquí es este mismo: se le deja pintar
+        // ahora el fotograma que tiene pedido y la respuesta ya está.
+        if self.live_rests(timeout_ms.unwrap_or(0)) { return Ok(Outcome::ReturnVoid); }
+        if self.mini_gl_answer(receiver) { return Ok(Outcome::ReturnVoid); }
         if self.threads_enabled() {
             let ms = timeout_ms.unwrap_or(0);
             let ns = timeout_ns.unwrap_or(0);
@@ -24820,9 +24804,31 @@ fn format_unsigned(u: u64, radix: i32) -> String {
     }
 
     /// `comparator.compare(a, b)`, o `a.compareTo(b)` sin comparador.
+    /// `Comparator.compare`. Ordenar una lista la llama miles de veces: su
+    /// método se busca una sola vez mientras sea de la misma clase.
+    fn call_comparator(&mut self, comparator: u32, a: u32, b: u32) -> Result<Outcome, VmError> {
+        const SIG: &str = "(Ljava/lang/Object;Ljava/lang/Object;)I";
+        let class = self.object_class(comparator).ok_or(VmError::BadHandle { handle: comparator, pc: 0 })?;
+        let known = self.comparator.as_ref().filter(|k| k.0 == class).cloned();
+        let found = match known {
+            Some(k) => k,
+            None => {
+                let class = class.to_string();
+                let Some((declaring, method)) = self.find_method_declaring(&class, "compare", SIG) else {
+                    return self.call_instance(comparator, "compare", SIG, &[comparator, a, b]);
+                };
+                let k = std::sync::Arc::new((class, declaring, method));
+                self.comparator = Some(k.clone());
+                k
+            }
+        };
+        if matches!(found.2.kind, MethodKind::Code { .. }) { self.pending_trace = Some(TraceFrame::new(&found.1, "compare", SIG)); }
+        self.exec_method(&found.1, &found.2, SIG, &[comparator, a, b], 0)
+    }
+
     fn java_compare(&mut self, comparator: u32, a: u32, b: u32) -> Result<i32, VmError> {
         let r = if comparator != 0 {
-            self.call_instance(comparator, "compare", "(Ljava/lang/Object;Ljava/lang/Object;)I", &[comparator, a, b])?
+            self.call_comparator(comparator, a, b)?
         } else if a == 0 || b == 0 {
             return Err(VmError::NullPointer { pc: 0 });
         } else {
@@ -33915,12 +33921,15 @@ fn format_unsigned(u: u64, radix: i32) -> String {
                 if rc != 0 {
                     return None;
                 }
+                // En musl de 32 bits los bloques son de 64: tras los dos
+                // primeros enteros, cada campo ocupa el doble.
+                let wide = cfg!(all(target_pointer_width = "32", target_env = "musl"));
                 let word = |i: usize| -> u32 {
-                    let off = i * std::mem::size_of::<usize>();
+                    let off = if wide && i > 1 { 8 + (i - 2) * 8 } else { i * std::mem::size_of::<usize>() };
                     let ptr = unsafe { buf.as_ptr().add(off).cast::<usize>() };
                     (unsafe { std::ptr::read_unaligned(ptr) }) as u32
                 };
-                Some([word(0), word(2), word(3), word(4)])
+                Some([if wide { word(1) } else { word(0) }, word(2), word(3), word(4)])
             }
             #[cfg(not(unix))]
             {
@@ -36114,6 +36123,21 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         }
 
         let arg = |i: usize| args.get(i).copied().unwrap_or(0);
+        #[cfg(target_os = "linux")]
+        {
+            let sub = name.ends_with("texSubImage2D");
+            // texImage2D(destino, nivel, bitmap, borde) no lleva formato.
+            let h = arg(if sub { 4 } else if args.len() == 4 { 2 } else { 3 });
+            if name == "getInternalFormat" { return Ok(Outcome::ReturnInt(GL_RGBA)); }
+            if name == "getType" { return Ok(Outcome::ReturnInt(GL_UNSIGNED_BYTE)); }
+            if name.contains("tex") && h == 0 { return Err(VmError::NullPointer { pc }); }
+            if let (Some(img), Some(mut gl)) = (self.bitmaps.get(&h), self.gl_surfaces.remove(&self.gl_current)) {
+                gl.upload(arg(1) as i32, sub.then(|| (arg(2) as i32, arg(3) as i32)), img);
+                self.gl_surfaces.insert(self.gl_current, gl);
+                return Ok(if name.starts_with("native") { Outcome::ReturnInt(0) } else { Outcome::ReturnVoid });
+            }
+            if name.starts_with("tex") { return Ok(Outcome::ReturnVoid); }
+        }
         // The JNI resolves Bitmap.mNativeBitmap in nativeClassInit and
         // reads the SkBitmap through it; read the same field here.
         let bitmap_config = |vm: &Vm, bitmap_h: u32| -> Result<i32, VmError> {

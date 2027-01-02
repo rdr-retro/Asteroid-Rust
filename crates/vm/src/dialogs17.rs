@@ -52,7 +52,7 @@ impl Vm {
         }
     }
 
-    fn open_window(&mut self, dialog: u32, view: u32) -> bool {
+    pub(crate) fn open_window(&mut self, dialog: u32, view: u32) -> bool {
         let Some(owner) = self.activity_stack.last().map(|r| r.handle) else { return false };
         if self.content_view.is_none() || self.ensure_view_node(view).is_none() { return false; }
         let (Ok(scrim), Ok(frame)) = (self.alloc_object(FRAME), self.alloc_object(FRAME)) else { return false };
@@ -62,6 +62,8 @@ impl Vm {
         content.layout_width = MATCH_PARENT;
         content.layout_height = if full { MATCH_PARENT } else { WRAP_CONTENT };
         if !full { content.margin = [gui::dp(24.0); 4]; }
+        // En Android 2.2 el contenido decide su ancho y trae sus bordes.
+        if self.mini() && !full { (content.layout_width, content.margin) = (WRAP_CONTENT, [0; 4]); }
         let cover = |handle, children| {
             let mut n = ViewNode::new(FRAME);
             (n.handle, n.children) = (handle, children);
@@ -78,6 +80,19 @@ impl Vm {
         self.window_changed();
         self.log_framework("Dialog.show: ventana con su propio contenido".into());
         true
+    }
+
+    pub(crate) fn window_open(&self, dialog: u32) -> bool { self.windows.iter().any(|w| w.dialog == dialog) }
+
+    /// El teclado del Mini encoge la ventana: el diálogo queda por encima.
+    pub(crate) fn mini_window_room(&mut self) {
+        if !self.mini() { return; }
+        let Some(scrim) = self.front_window().map(|w| w.scrim) else { return };
+        let keys = if self.keyboard_open() { gui::keyboard_h() } else { 0 };
+        let Some(n) = self.find_view_node_mut(scrim).filter(|n| n.padding[3] != keys) else { return };
+        n.padding[3] = keys;
+        self.mini_show_focus = keys > 0;
+        self.window_changed();
     }
 
     /// Las vistas de la pantalla, para las pruebas.
@@ -99,9 +114,10 @@ impl Vm {
     }
 
     /// `cancel()` o `dismiss()`: quita la ventana y avisa a la app.
-    fn close_window(&mut self, dialog: u32, cancelled: bool) -> Result<(), VmError> {
+    pub(crate) fn close_window(&mut self, dialog: u32, cancelled: bool) -> Result<(), VmError> {
         let Some(i) = self.windows.iter().position(|w| w.dialog == dialog) else { return Ok(()) };
         let w = self.windows.remove(i);
+        if self.mini() { (self.keyboard_open, self.focused_view) = (false, 0); }
         // El árbol puede ser el visible o el de una actividad de detrás.
         let trees = self.activity_stack.iter_mut().chain(&mut self.parked_tasks).map(|r| &mut r.content_view);
         for slot in std::iter::once(&mut self.content_view).chain(trees) {
@@ -133,6 +149,8 @@ impl Vm {
     /// Toque fuera del contenido. `None`: dentro, sigue su camino normal.
     pub(crate) fn window_click(&mut self, x: i32, y: i32) -> Option<Result<String, VmError>> {
         let (dialog, view) = self.front_window().map(|w| (w.dialog, w.view))?;
+        // Android 2.2 no los cierra al tocar fuera; el fondo se queda el toque.
+        if self.mini() { return None; }
         let b = self.find_view_node_mut(view)?.bounds;
         if x >= b.0 && y >= b.1 && x < b.0 + b.2 && y < b.1 + b.3 { return None; }
         let class = self.object_class(dialog).unwrap_or(DIALOG).to_string();

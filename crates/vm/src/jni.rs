@@ -190,6 +190,7 @@ impl Vm {
             self.log_framework(format!("JNI: lib{name}.so cargada (implementación Rust)"));
             return Ok(Outcome::ReturnVoid);
         }
+        if self.mini() && matches!(name.as_str(), "exif" | "seccamera") { return Ok(Outcome::ReturnVoid); }
         if lenient() {
             if log_once(&format!("lib:{name}")) {
                 self.log_framework(format!("JNI (A2_JNI_LENIENT): lib{name}.so aceptada sin implementación"));
@@ -215,6 +216,12 @@ impl Vm {
             return r;
         }
         let key = format!("{class}->{name}{sig}");
+        // Las copias protegidas de Samsung: aquí no hay ninguna.
+        if self.mini() && class.starts_with("Landroid/drm/") { return Ok(default_return(sig)); }
+        // libexif: de momento, fotos sin datos ni miniatura dentro.
+        if self.mini() && class == "Landroid/media/ExifInterface;" {
+            return Ok(if name == "getAttributesNative" { Outcome::ReturnObject(self.alloc_string("0 ")) } else { default_return(sig) });
+        }
         if lenient() {
             if log_once(&key) {
                 self.log_framework(format!("JNI (A2_JNI_LENIENT): sin implementar {key}, valor por defecto"));

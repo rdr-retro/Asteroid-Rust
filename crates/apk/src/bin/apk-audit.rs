@@ -14,7 +14,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-const USAGE: &str = "Uso: apk-audit [modo] APK...
+const USAGE: &str = "Uso: apk-audit [modo] [--mini sistema] APK...
   --comprobar     Pruebas de API sin APK con el perfil del motor
   --summary       Referencias, perfil y enlaces por APK
   --methods       Detalle de las clases y métodos ausentes
@@ -324,6 +324,11 @@ fn load(profile: ApiProfile, _art: Option<&Path>, web: bool) -> Vm {
     }
     vm.enable_accounts();
     vm.enable_camera();
+    if let Some(dir) = _art {
+        asteroid_apk::res::set_mini();
+        vm.enable_mini(dir.to_owned());
+        asteroid_apk::install::load_mini_system(&mut vm, &dir.join("marco"));
+    }
     vm.switch_api_profile(profile);
     vm
 }
@@ -332,7 +337,7 @@ fn run() -> Result<bool, String> {
     let mut args = std::env::args().skip(1);
     let mut paths = Vec::new();
     let mut mode = String::new();
-    let art: Option<PathBuf> = None;
+    let mut art: Option<PathBuf> = None;
     while let Some(a) = args.next() {
         match a.as_str() {
             "-h" | "--help" => {
@@ -344,6 +349,17 @@ fn run() -> Result<bool, String> {
                 if mode.is_empty() =>
             {
                 mode = a
+            }
+            "--mini" if art.is_none() => {
+                let p = PathBuf::from(args.next().ok_or("Falta la carpeta de --mini")?);
+                for f in ["framework", "core", "twframework"] {
+                    let dex = p.join("marco").join(format!("{f}.dex"));
+                    let bytes =
+                        std::fs::read(&dex).map_err(|e| format!("{}: {e}", dex.display()))?;
+                    DexFile::open(std::sync::Arc::new(bytes))
+                        .map_err(|e| format!("{}: {e:?}", dex.display()))?;
+                }
+                art = Some(p);
             }
             "--" => {
                 paths.extend(args.map(PathBuf::from));

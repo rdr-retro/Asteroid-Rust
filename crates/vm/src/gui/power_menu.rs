@@ -40,6 +40,9 @@ pub enum PowerMenuHit {
     Item(PowerAction),
     /// Fuera de las tarjetas: cancelar.
     Close,
+    /// Solo en el del Galaxy Mini: silencio y modo avión.
+    Silent,
+    Airplane,
 }
 
 /// Dónde va cada opción: x, y, ancho y alto. La última tiene tarjeta propia.
@@ -53,6 +56,7 @@ fn cell(i: usize, width: i32, height: i32) -> (i32, i32, i32, i32) {
 }
 
 pub fn power_menu_hit(x: i32, y: i32, width: i32, height: i32) -> Option<PowerMenuHit> {
+    if mini() { return mini_panels::power_hit(x, y, width, height); }
     let hit = POWER_MENU.iter().enumerate().find(|(i, _)| {
         let (l, t, w, h) = cell(*i, width, height);
         (l..l + w).contains(&x) && (t..t + h).contains(&y)
@@ -70,6 +74,8 @@ pub struct PowerPanel {
     blurred: Vec<u32>,
     /// Ya se ha enseñado entero y no ha cambiado nada.
     still: bool,
+    /// Lo que dicen las filas del menú del Galaxy Mini.
+    pub rows: PowerRows,
 }
 
 impl PowerPanel {
@@ -78,6 +84,9 @@ impl PowerPanel {
         self.blurred.clear();
         self.still = false;
     }
+
+    /// Lo que enseña ha cambiado: hace falta otro fotograma.
+    pub fn redo(&mut self) { self.still = false; }
 
     pub fn leave(&mut self) { self.leaving.get_or_insert_with(Instant::now); }
 
@@ -105,6 +114,12 @@ impl PowerPanel {
 
     fn frame_at(&mut self, shown: f32) -> Option<Framebuffer> {
         let base = self.base.clone()?;
+        if mini() {
+            let mut fb = Framebuffer::over(&base);
+            mini_panels::draw_power(&mut fb, self.rows);
+            fb.seal();
+            return Some(fb);
+        }
         let sigma = SIGMA_DP * density();
         let mut fb = if base.recorded() {
             let mut fb = Framebuffer::screen(base.width, base.height, 0xff00_0000);

@@ -1,6 +1,6 @@
 //! `android.net.Uri`, `Uri.Builder` y `ContentUris` del perfil Android 17.
 //! El texto codificado es la única verdad: cada getter lo parte y descodifica
-//! como documenta la API. El perfil 2.0 usa su propia versión (`eclair.rs`).
+//! como documenta la API. Los perfiles clásicos comparten estos getters.
 use super::*;
 
 const URI: &str = "Landroid/net/Uri;";
@@ -174,7 +174,7 @@ impl Vm {
         self.uri17_arg(args, i).ok_or(VmError::NullPointer { pc: 0 })
     }
 
-    fn uri17_call(&mut self, args: &[u32], sig: &str, name: &str) -> Result<Option<Outcome>, VmError> {
+    pub(crate) fn uri17_call(&mut self, args: &[u32], sig: &str, name: &str) -> Result<Option<Outcome>, VmError> {
         // Estáticos.
         match name {
             "parse" => { let s = self.uri17_need(args, 0)?; return self.uri17_object(&s).map(Some); }
@@ -391,6 +391,70 @@ impl Vm {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn classic_uri(vm: &mut Vm, text: &str) -> u32 {
+        let text = vm.alloc_string(text);
+        match vm.call_static_sig(URI, "parse", "(Ljava/lang/String;)Landroid/net/Uri;", &[text]).unwrap() {
+            Outcome::ReturnObject(uri) if uri != 0 => uri,
+            other => panic!("Uri.parse: {other:?}"),
+        }
+    }
+
+    fn check_parts(vm: &mut Vm, uri: u32, parts: &[(&str, Option<&str>)]) {
+        for &(name, expected) in parts {
+            let result = vm.call_instance(uri, name, "()Ljava/lang/String;", &[uri]).unwrap();
+            let Outcome::ReturnObject(h) = result else { panic!("{name}: {result:?}") };
+            let actual = (h != 0).then(|| vm.string_value(h).expect("String"));
+            assert_eq!(actual, expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn classic_uri_preserves_escapes_until_the_component_is_decoded() {
+        let mut vm = Vm::empty();
+        let uri = classic_uri(&mut vm, "content://a%40b@local:80/a%2Fb/c?q=%23+%C3%B1#fin%20a");
+        check_parts(&mut vm, uri, &[
+            ("getEncodedAuthority", Some("a%40b@local:80")),
+            ("getEncodedUserInfo", Some("a%40b")),
+            ("getUserInfo", Some("a@b")),
+            ("getEncodedPath", Some("/a%2Fb/c")),
+            ("getPath", Some("/a/b/c")),
+            ("getLastPathSegment", Some("c")),
+            ("getEncodedQuery", Some("q=%23+%C3%B1")),
+            ("getQuery", Some("q=#+ñ")),
+            ("getEncodedFragment", Some("fin%20a")),
+            ("getFragment", Some("fin a")),
+        ]);
+    }
+
+    #[test]
+    fn classic_uri_distinguishes_opaque_empty_and_relative_paths() {
+        let mut vm = Vm::empty();
+        let uri = classic_uri(&mut vm, "mailto:ana%40local#firma");
+        check_parts(&mut vm, uri, &[
+            ("getEncodedPath", None),
+            ("getPath", None),
+            ("getEncodedAuthority", None),
+            ("getEncodedUserInfo", None),
+            ("getEncodedSchemeSpecificPart", Some("ana%40local")),
+            ("getSchemeSpecificPart", Some("ana@local")),
+        ]);
+        assert!(matches!(vm.call_instance(uri, "isOpaque", "()Z", &[uri]), Ok(Outcome::ReturnInt(1))));
+        let uri = classic_uri(&mut vm, "https://local?#");
+        check_parts(&mut vm, uri, &[
+            ("getEncodedPath", Some("")),
+            ("getEncodedQuery", Some("")),
+            ("getEncodedFragment", Some("")),
+        ]);
+        let uri = classic_uri(&mut vm, "dir/a%2fb%2520");
+        check_parts(&mut vm, uri, &[
+            ("getScheme", None),
+            ("getEncodedPath", Some("dir/a%2fb%2520")),
+            ("getLastPathSegment", Some("a/b%20")),
+            ("getEncodedQuery", None),
+            ("getEncodedFragment", None),
+        ]);
+    }
 
     #[test]
     fn splits_like_android() {

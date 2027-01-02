@@ -17,10 +17,10 @@ const SCREEN: &str = "es.raul.asteroid.wifi";
 
 /// Red con número, como en `WifiConfiguration.networkId`. La contraseña solo
 /// está aquí desde `addNetwork` hasta `enableNetwork`.
-struct Numbered { ssid: String, password: Option<String> }
+pub(crate) struct Numbered { pub(crate) ssid: String, pub(crate) password: Option<String> }
 static NUMBERED: Mutex<Vec<Numbered>> = Mutex::new(Vec::new());
 
-fn number(ssid: &str) -> usize {
+pub(crate) fn number(ssid: &str) -> usize {
     let mut all = NUMBERED.lock().unwrap_or_else(|e| e.into_inner());
     all.iter().position(|n| n.ssid == ssid).unwrap_or_else(|| {
         all.push(Numbered { ssid: ssid.to_string(), password: None });
@@ -28,11 +28,11 @@ fn number(ssid: &str) -> usize {
     })
 }
 
-fn numbered<T>(id: u32, take: impl FnOnce(&mut Numbered) -> T) -> Option<T> {
+pub(crate) fn numbered<T>(id: u32, take: impl FnOnce(&mut Numbered) -> T) -> Option<T> {
     NUMBERED.lock().unwrap_or_else(|e| e.into_inner()).get_mut(id as usize).map(take)
 }
 
-fn unquoted(text: &str) -> &str { text.strip_prefix('"').and_then(|t| t.strip_suffix('"')).unwrap_or(text) }
+pub(crate) fn unquoted(text: &str) -> &str { text.strip_prefix('"').and_then(|t| t.strip_suffix('"')).unwrap_or(text) }
 
 impl Vm {
     pub(crate) fn register_wifi17(&mut self) {

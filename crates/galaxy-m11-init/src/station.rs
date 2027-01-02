@@ -14,30 +14,48 @@ use std::time::{Duration, Instant};
 const CARD: &str = "wlan0";
 const DIR: &str = "/dev/wpa";
 /// Redes guardadas: contiene contraseñas, solo lo lee el sistema.
-const SAVED: &str = "/data/android2rust/wifi/wpa.conf";
-const TURNED_OFF: &str = "/data/android2rust/wifi/apagado";
+fn saved_file() -> String { format!("{}/wifi/wpa.conf", crate::STATE_DIR) }
+fn turned_off() -> String { format!("{}/wifi/apagado", crate::STATE_DIR) }
 /// wpa_supplicant 2.11 (BSD), compilado con tools/galaxy-m11/wpa/build.sh.
+#[cfg(not(target_arch = "arm"))]
 static PROGRAM: &[u8] = include_bytes!("../assets/wpa_supplicant");
+#[cfg(target_arch = "arm")]
+static PROGRAM: &[u8] = include_bytes!("../assets/wpa_supplicant_armv7");
 
 fn say(msg: &str) { crate::log(&format!("wifi: {msg}")); }
 
+/// Se ejecuta desde la memoria: no hay que instalar nada. Los núcleos de
+/// antes de 3.17 no saben; ahí se deja en `/dev`, que también es memoria.
+fn program() -> io::Result<(String, Option<fs::File>)> {
+    let fd = unsafe { libc::syscall(libc::SYS_memfd_create, c"wpa_supplicant".as_ptr(), 0) } as i32;
+    if fd >= 0 {
+        let mut file = unsafe { fs::File::from_raw_fd(fd) };
+        file.write_all(PROGRAM)?;
+        return Ok((format!("/proc/self/fd/{}", file.as_raw_fd()), Some(file)));
+    }
+    let e = io::Error::last_os_error();
+    if e.raw_os_error() != Some(libc::ENOSYS) { return Err(e); }
+    let path = format!("{DIR}/programa");
+    let _ = fs::remove_file(&path);
+    fs::write(&path, PROGRAM)?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
+    Ok((path, None))
+}
+
 fn start_program() -> io::Result<std::process::Child> {
-    for dir in [DIR, "/data/android2rust/wifi"] {
+    let saved = saved_file();
+    for dir in [DIR, &format!("{}/wifi", crate::STATE_DIR)] {
         fs::create_dir_all(dir)?;
         fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
     }
-    if !Path::new(SAVED).exists() {
-        fs::write(SAVED, format!("ctrl_interface={DIR}\nupdate_config=1\n"))?;
+    if !Path::new(&saved).exists() {
+        fs::write(&saved, format!("ctrl_interface={DIR}\nupdate_config=1\n"))?;
     }
-    fs::set_permissions(SAVED, fs::Permissions::from_mode(0o600))?;
+    fs::set_permissions(&saved, fs::Permissions::from_mode(0o600))?;
     let _ = fs::remove_file(format!("{DIR}/{CARD}"));
-    // Se ejecuta desde la memoria: no hay que instalar nada.
-    let fd = unsafe { libc::syscall(libc::SYS_memfd_create, c"wpa_supplicant".as_ptr(), 0) } as i32;
-    if fd < 0 { return Err(io::Error::last_os_error()); }
-    let mut program = unsafe { fs::File::from_raw_fd(fd) };
-    program.write_all(PROGRAM)?;
-    let mut child = std::process::Command::new(format!("/proc/self/fd/{}", program.as_raw_fd()))
-        .args(["-i", CARD, "-D", "nl80211", "-c", SAVED])
+    let (program, _open) = program()?;
+    let mut child = std::process::Command::new(program)
+        .args(["-i", CARD, "-D", if crate::SUPERVISED { "nl80211,wext" } else { "nl80211" }, "-c", &saved])
         .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null())
         .spawn()?;
     if let Some(out) = child.stdout.take() {
@@ -188,13 +206,13 @@ pub(super) fn wait_for_switch() {
 /// Atiende las órdenes mientras viva el sistema.
 pub(super) fn run() {
     let orders = wifi::offer();
-    let mut on = !Path::new(TURNED_OFF).exists();
+    let mut on = !Path::new(&turned_off()).exists();
     let mut failures = 0;
     loop {
         if !on {
             wifi::update(|s| { s.link = Link::Off; s.networks.clear(); });
             match orders.recv() {
-                Ok(Order::Enable(true)) => { on = true; let _ = fs::remove_file(TURNED_OFF); }
+                Ok(Order::Enable(true)) => { on = true; let _ = fs::remove_file(turned_off()); }
                 Ok(_) => continue,
                 Err(_) => return,
             }
@@ -209,7 +227,7 @@ pub(super) fn run() {
         let _ = child.kill();
         let _ = child.wait();
         match ended {
-            Ok(()) => { on = false; let _ = fs::write(TURNED_OFF, "1"); }
+            Ok(()) => { on = false; let _ = fs::write(turned_off(), "1"); }
             Err(e) => {
                 say(&format!("se corta: {e}"));
                 failures = if started.elapsed() > Duration::from_secs(60) { 1 } else { failures + 1 };

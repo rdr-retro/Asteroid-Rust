@@ -7,6 +7,7 @@ use std::borrow::Borrow;
 use std::hash::Hash;
 use std::sync::{Arc, OnceLock};
 
+#[derive(Clone)]
 struct Slot {
     info: OnceLock<Box<ClassInfo>>,
     interfaces: OnceLock<Vec<String>>,
@@ -70,7 +71,7 @@ pub(crate) fn build(dex: &Arc<DexFile>, n: usize, dex_id: usize) -> ClassInfo {
 }
 
 /// Mapa descriptor → clase con la interfaz de un HashMap.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct ClassMap {
     map: FxMap<String, Slot>,
     /// Cambia con cada alta o cambio de una clase: lo que se dedujo de las
@@ -92,6 +93,20 @@ impl ClassMap {
     pub(crate) fn drop_app(&mut self, f: impl Fn(&str) -> bool) {
         self.generation += 1;
         self.map.retain(|k, s| s.lazy.is_none() || !f(k));
+    }
+    /// Quita clases del motor para que valgan las del teléfono.
+    pub(crate) fn drop_native(&mut self, f: impl Fn(&str) -> bool) {
+        self.generation += 1;
+        self.map.retain(|k, s| s.lazy.is_some() || !f(k));
+    }
+    /// Cambia un juego de clases por otro. Las de app que solo conocía el que
+    /// se va pasan también al que entra.
+    pub(crate) fn exchange(&mut self, other: &mut ClassMap) {
+        std::mem::swap(&mut self.map, &mut other.map);
+        self.generation = self.generation.max(other.generation) + 1;
+        for (k, s) in &other.map {
+            if s.lazy.is_some() && !self.map.contains_key(k) { self.map.insert(k.clone(), s.clone()); }
+        }
     }
     pub(crate) fn reserve(&mut self, n: usize) { self.map.reserve(n); }
     pub(crate) fn insert_lazy(&mut self, k: String, dex: &Arc<DexFile>, n: usize, id: usize) {
@@ -127,5 +142,25 @@ impl<'a> Entry<'a> {
     pub(crate) fn or_insert(self, v: ClassInfo) -> &'a mut ClassInfo { self.0.or_insert_with(|| Slot::built(v)).get_mut() }
     pub(crate) fn or_insert_with(self, f: impl FnOnce() -> ClassInfo) -> &'a mut ClassInfo {
         self.0.or_insert_with(|| Slot::built(f())).get_mut()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cada_juego_de_clases_vuelve_como_estaba() {
+        let class = |d: &str, s: &str| ClassInfo { descriptor: d.into(), superclass: Some(s.into()), static_fields: vec![], instance_fields: vec![], methods: vec![] };
+        let mut now = ClassMap::default();
+        now.insert("La;".into(), class("La;", "Lviejo;"));
+        let mut kept = now.clone();
+        now.insert("La;".into(), class("La;", "Lnuevo;"));
+        let before = now.generation;
+        now.exchange(&mut kept);
+        assert_eq!(now.get("La;").unwrap().superclass.as_deref(), Some("Lviejo;"));
+        assert!(now.generation > before, "lo deducido antes ya no vale");
+        now.exchange(&mut kept);
+        assert_eq!(now.get("La;").unwrap().superclass.as_deref(), Some("Lnuevo;"));
     }
 }

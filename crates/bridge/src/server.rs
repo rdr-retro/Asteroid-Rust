@@ -134,6 +134,8 @@ impl Bridge {
             .name("asteroid-bridge".into())
             .spawn(move || {
                 let tty = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    // Apagada, el teléfono ni se ofrece por el cable.
+                    while !allowed() { std::thread::sleep(Duration::from_millis(300)); }
                     crate::gadget::setup_acm(&serial, &*log)
                 })) {
                     Ok(Ok(tty)) => tty,
@@ -155,10 +157,25 @@ impl Bridge {
     }
 }
 
+/// La depuración por el cable está activada (en la versión Mini lo decide Ajustes).
+static ALLOWED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+pub fn allow(on: bool) { ALLOWED.store(on, Ordering::Relaxed); }
+fn allowed() -> bool { ALLOWED.load(Ordering::Relaxed) }
+
+/// El puerto, que deja de escuchar en cuanto se apaga la depuración.
+struct Gate(std::fs::File);
+impl Read for Gate {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.0.read(buf)?;
+        if allowed() { Ok(n) } else { Err(io::Error::other("depuración USB apagada")) }
+    }
+}
+
 fn serve_tty_forever(tty: &PathBuf, tx: &mpsc::Sender<Incoming>, st: &BridgeState, log: &dyn Fn(&str)) {
     use std::os::fd::AsRawFd;
     let mut last_error = String::new();
     loop {
+        if !allowed() { std::thread::sleep(Duration::from_millis(500)); continue; }
         let opened = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -170,7 +187,8 @@ fn serve_tty_forever(tty: &PathBuf, tx: &mpsc::Sender<Incoming>, st: &BridgeStat
                     log(&format!("puente usb: modo raw de {}: {e}", tty.display()));
                 }
                 last_error.clear();
-                let Ok(mut reader) = file.try_clone() else { return };
+                let Ok(reader) = file.try_clone() else { return };
+                let mut reader = Gate(reader);
                 let mut writer = file;
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     serve(&mut reader, &mut writer, tx, st)

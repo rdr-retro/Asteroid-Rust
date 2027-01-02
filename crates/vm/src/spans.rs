@@ -367,6 +367,7 @@ impl Vm {
             "ellipsize" => {
                 let s = self.cs_text(a(0));
                 let (width, data) = (f32::from_bits(a(2)), self.paint_data(a(1)));
+                let _family = gui::FamilyScope::new(data.family);
                 if gui::measure_text_width(&s, data.text_size, data.fake_bold) <= width { return Ok(Outcome::ReturnObject(a(0))); }
                 let mut cut: Vec<char> = s.chars().collect();
                 while !cut.is_empty() {

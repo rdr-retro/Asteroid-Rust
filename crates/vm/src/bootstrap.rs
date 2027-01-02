@@ -2658,6 +2658,7 @@ impl Vm {
                 native_method("<init>", "(Ljava/util/EnumMap;)V", NativeFn::EnumMapInit),
                 native_method("<init>", "(Ljava/util/Map;)V", NativeFn::EnumMapInit),
                 native_method("put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", NativeFn::EnumMapFn),
+                native_method("put", "(Ljava/lang/Enum;Ljava/lang/Object;)Ljava/lang/Object;", NativeFn::EnumMapFn),
                 native_method("get", "(Ljava/lang/Object;)Ljava/lang/Object;", NativeFn::EnumMapFn),
                 native_method("containsKey", "(Ljava/lang/Object;)Z", NativeFn::EnumMapFn),
                 native_method("containsValue", "(Ljava/lang/Object;)Z", NativeFn::EnumMapFn),
@@ -2935,21 +2936,39 @@ impl Vm {
                 value,
             );
         }
+        let tz_static = |name, sig| MethodInfo {
+            access_flags: 0x0009,
+            ..native_method(name, sig, NativeFn::TimeZoneFn)
+        };
         self.classes.insert("Ljava/util/TimeZone;".into(), ClassInfo {
             descriptor: "Ljava/util/TimeZone;".into(),
             superclass: Some("Ljava/lang/Object;".into()),
             static_fields: Vec::new(),
             instance_fields: Vec::new(),
             methods: vec![
-                native_method("getDefault", "()Ljava/util/TimeZone;", NativeFn::TimeZoneFn),
-                native_method("getTimeZone", "(Ljava/lang/String;)Ljava/util/TimeZone;", NativeFn::TimeZoneFn),
+                tz_static("getDefault", "()Ljava/util/TimeZone;"),
+                tz_static("getTimeZone", "(Ljava/lang/String;)Ljava/util/TimeZone;"),
+                tz_static("getAvailableIDs", "()[Ljava/lang/String;"),
+                tz_static("getAvailableIDs", "(I)[Ljava/lang/String;"),
                 native_method("getID", "()Ljava/lang/String;", NativeFn::TimeZoneFn),
                 native_method("getRawOffset", "()I", NativeFn::TimeZoneFn),
                 native_method("setRawOffset", "(I)V", NativeFn::TimeZoneFn),
                 native_method("getOffset", "(IIIIII)I", NativeFn::TimeZoneFn),
+                native_method("getOffset", "(J)I", NativeFn::TimeZoneFn),
+                native_method("inDaylightTime", "(Ljava/util/Date;)Z", NativeFn::TimeZoneFn),
+                native_method("useDaylightTime", "()Z", NativeFn::TimeZoneFn),
+                native_method("getDSTSavings", "()I", NativeFn::TimeZoneFn),
+                native_method("hasSameRules", "(Ljava/util/TimeZone;)Z", NativeFn::TimeZoneFn),
+                native_method("getDisplayName", "()Ljava/lang/String;", NativeFn::TimeZoneFn),
+                native_method("getDisplayName", "(Ljava/util/Locale;)Ljava/lang/String;", NativeFn::TimeZoneFn),
+                native_method("getDisplayName", "(ZI)Ljava/lang/String;", NativeFn::TimeZoneFn),
+                native_method("getDisplayName", "(ZILjava/util/Locale;)Ljava/lang/String;", NativeFn::TimeZoneFn),
                 native_method("toString", "()Ljava/lang/String;", NativeFn::TimeZoneFn),
             ],
         });
+        for (name, value) in [("SHORT", 0), ("LONG", 1)] {
+            self.statics.insert(("Ljava/util/TimeZone;".into(), name.into(), "I".into()), value);
+        }
         self.classes.insert("Ljava/nio/ByteOrder;".into(), ClassInfo {
             descriptor: "Ljava/nio/ByteOrder;".into(),
             superclass: Some("Ljava/lang/Object;".into()),

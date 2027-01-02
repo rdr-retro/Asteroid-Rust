@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Instalador</string>
+    <string name="title">Instalar aplicaciones</string>
+    <string name="from_web">Desde una dirección web</string>
+    <string name="from_web_hint">Descarga un archivo APK y lo instala</string>
+    <string name="again">Buscar otra vez</string>
+    <string name="searching">Buscando archivos APK…</string>
+    <string name="found">%1$d encontrados en el teléfono</string>
+    <string name="none">No hay ninguno en el teléfono</string>
+    <string name="address">Dirección del APK</string>
+    <string name="download">Descargar</string>
+    <string name="cancel">Cancelar</string>
+    <string name="downloading">Descargando…</string>
+    <string name="downloaded">Descargando… %1$s</string>
+    <string name="bad_address">Esa dirección no es válida.</string>
+    <string name="not_apk">Lo que hay en esa dirección no es una aplicación.</string>
+    <string name="failed">No se ha podido descargar: %1$s</string>
+    <string name="no_installer">No se ha podido abrir el instalador.</string>
+</resources>

@@ -348,6 +348,28 @@ impl Vm {
         }
     }
 
+    /// ACTION_BATTERY_CHANGED para las apps que lo escuchan, de cualquier
+    /// versión: al registrarse y cada vez que cambia.
+    pub(crate) fn battery_tick(&mut self) {
+        if !std::mem::take(&mut self.battery_news) { return; }
+        let lock = format!("L{}/", LOCK_PACKAGE.replace('.', "/"));
+        let targets: Vec<u32> = self.services.receivers.iter()
+            .filter(|(r, actions)| actions.iter().any(|a| a == BATTERY) && self.object_class(*r).is_some_and(|c| !c.starts_with(&lock)))
+            .map(|(r, _)| *r).collect();
+        if targets.is_empty() { return; }
+        let Ok(intent) = self.battery_intent() else { return };
+        self.local_roots.push(intent);
+        for r in targets {
+            let context = match self.obj_field(r, "Landroid/content/BroadcastReceiver;", "a2:context", "Landroid/content/Context;") { 0 => self.top_activity(), c => c };
+            if let Err(e) = self.call_instance(r, "onReceive", "(Landroid/content/Context;Landroid/content/Intent;)V", &[r, context, intent]) {
+                let why = self.describe_error(&e);
+                self.log_framework(format!("batería: onReceive falló: {why}"));
+            }
+        }
+        self.local_roots.pop();
+        self.force_render = true;
+    }
+
     fn tell_lock_app(&mut self, intent: u32, action: &str, context: u32) {
         let prefix = format!("L{}/", LOCK_PACKAGE.replace('.', "/"));
         let targets: Vec<u32> = self.services.receivers.iter()
@@ -388,7 +410,7 @@ impl Vm {
     /// fecha con el patrón pedido.
     pub(crate) fn date_format_call(&mut self, args: &[u32], sig: &str, name: &str) -> Option<Result<Outcome, crate::VmError>> {
         let a = |i: usize| args.get(i).copied().unwrap_or(0);
-        let spanish = self.package_name.as_deref().is_some_and(crate::follows_system_theme);
+        let spanish = self.mini.on || self.package_name.as_deref().is_some_and(crate::follows_system_theme);
         let text = match name {
             "getBestDateTimePattern" => {
                 let skeleton = self.string_value(a(1)).unwrap_or("").to_string();

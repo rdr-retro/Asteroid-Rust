@@ -204,7 +204,7 @@ fn home_shows_froyo_default_wallpaper() {
 fn classic_white_status_bar_and_shade() {
     use asteroid_vm::gui::{render_system, shade_hit, NotificationItem, ShadeHit};
     let mut root = search_screen();
-    let notifs = vec![NotificationItem {
+    let notifs = vec![NotificationItem { icon: None,
         app_label: "NotifyDemo".into(),
         title: "NotifyDemo".into(),
         text: "Pulsa para abrir".into(),
@@ -275,20 +275,26 @@ fn dialog_menu_keyboard_overlays_hit_test() {
         DialogHit::Button(1)
     );
     let menu = MenuPanel {
+        icons: vec![],
         title: String::new(),
         items: vec!["Party shuffle".into(), "Shuffle all".into()],
     };
     assert_eq!(menu_hit(80, 455, 320, 480, &menu), Some(0));
     assert_eq!(menu_hit(240, 455, 320, 480, &menu), Some(1));
     assert_eq!(menu_hit(160, 100, 320, 480, &menu), None);
-    assert_eq!(keyboard_hit(16, 330, 320, 480), Some(KeyHit::Char('1')));
-    assert_eq!(keyboard_hit(304, 430, 320, 480), Some(KeyHit::Backspace));
-    assert_eq!(keyboard_hit(160, 465, 320, 480), Some(KeyHit::Space));
+    // Centro de cada fila; el margen de debajo vale como la última.
+    let top = 480 - asteroid_vm::gui::keyboard_h();
+    let hit = |x: i32, row: i32| keyboard_hit(x, top + 24 + row * 46 + 23, 320, 480);
+    assert_eq!(keyboard_hit(16, top - 1, 320, 480), None);
+    assert_eq!(hit(16, 0), Some(KeyHit::Char('1')));
+    assert_eq!(hit(304, 3), Some(KeyHit::Backspace));
+    assert_eq!(hit(160, 4), Some(KeyHit::Space));
+    assert_eq!(keyboard_hit(160, 479, 320, 480), Some(KeyHit::Space));
     // Lo que hace falta para un correo.
-    assert_eq!(keyboard_hit(92, 465, 320, 480), Some(KeyHit::Char('@')));
-    assert_eq!(keyboard_hit(240, 465, 320, 480), Some(KeyHit::Char('.')));
-    assert_eq!(keyboard_hit(50, 465, 320, 480), Some(KeyHit::Symbols));
-    assert_eq!(keyboard_hit(5, 430, 320, 480), Some(KeyHit::Shift));
+    assert_eq!(hit(92, 4), Some(KeyHit::Char('@')));
+    assert_eq!(hit(240, 4), Some(KeyHit::Char('.')));
+    assert_eq!(hit(50, 4), Some(KeyHit::Symbols));
+    assert_eq!(hit(5, 3), Some(KeyHit::Shift));
 }
 
 #[test]

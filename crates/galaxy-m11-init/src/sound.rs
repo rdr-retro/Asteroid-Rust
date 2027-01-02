@@ -28,25 +28,31 @@ impl<const N: usize> Block<N> {
     fn new() -> Self { Block([0; N]) }
     fn u32(&self, at: usize) -> u32 { u32::from_ne_bytes([self.0[at], self.0[at + 1], self.0[at + 2], self.0[at + 3]]) }
     fn set(&mut self, at: usize, v: u32) { self.0[at..at + 4].copy_from_slice(&v.to_ne_bytes()); }
-    fn set64(&mut self, at: usize, v: u64) { self.0[at..at + 8].copy_from_slice(&v.to_ne_bytes()); }
+    fn set_long(&mut self, at: usize, v: i64) { self.0[at..at + LONG].copy_from_slice(&(v as libc::c_long).to_ne_bytes()); }
 }
 
 // ---- Mandos de la tarjeta ----
 
 const INFO: u32 = 0xc110_5511; // struct snd_ctl_elem_info, 272 bytes
-const READ: u32 = 0xc4c8_5512; // struct snd_ctl_elem_value, 1224 bytes
-const WRITE: u32 = 0xc4c8_5513;
+/// Las estructuras llevan `long` y punteros: miden otra cosa en 32 bits.
+const LONG: usize = std::mem::size_of::<libc::c_long>();
+const VALUE_SIZE: usize = if LONG == 8 { 1224 } else { 712 }; // struct snd_ctl_elem_value
+const READ: u32 = 0xc000_5512 | (VALUE_SIZE as u32) << 16;
+const WRITE: u32 = 0xc000_5513 | (VALUE_SIZE as u32) << 16;
+const LIST_SIZE: usize = if LONG == 8 { 80 } else { 72 }; // struct snd_ctl_elem_list
+const LIST: u32 = 0xc000_5510 | (LIST_SIZE as u32) << 16;
 const ENUMERATED: u32 = 3;
 
-enum Value { Number(i64), Numbers(&'static [i64]), Name(&'static str) }
+pub(super) enum Value<'a> { Number(i64), Numbers(&'a [i64]), Name(&'a str) }
 use Value::{Name, Number, Numbers};
 
-fn set(control: &File, name: &str, value: &Value) -> io::Result<()> {
+pub(super) fn set(control: &File, name: &str, value: &Value) -> io::Result<()> {
+    if name.len() >= 44 { return Err(io::Error::other("nombre demasiado largo")); }
     let mut info = Block::<272>::new();
     info.set(4, 2); // mezclador
     info.0[16..16 + name.len()].copy_from_slice(name.as_bytes());
     call(control, INFO, info.0.as_mut_ptr())?;
-    let mut v = Block::<1224>::new();
+    let mut v = Block::<VALUE_SIZE>::new();
     v.0[..64].copy_from_slice(&info.0[..64]);
     // Los mandos de la llamada son de solo escritura: no poder leerlos no es un fallo.
     let _ = call(control, READ, v.0.as_mut_ptr());
@@ -61,14 +67,26 @@ fn set(control: &File, name: &str, value: &Value) -> io::Result<()> {
             });
             v.set(72, found.ok_or_else(|| io::Error::other("no admite ese valor"))?);
         }
-        Number(n) => (0..count.min(8)).for_each(|i| v.set64(72 + 8 * i, *n as u64)),
-        Numbers(all) => all.iter().take(count).enumerate().for_each(|(i, n)| v.set64(72 + 8 * i, *n as u64)),
+        Number(n) => (0..count.min(8)).for_each(|i| v.set_long(72 + LONG * i, *n)),
+        Numbers(all) => all.iter().take(count.min(128)).enumerate().for_each(|(i, n)| v.set_long(72 + LONG * i, *n)),
         Name(_) => return Err(io::Error::other("no es de elegir")),
     }
     call(control, WRITE, v.0.as_mut_ptr())
 }
 
-type Route = &'static [(&'static str, Value, Value)];
+/// Los nombres de todos los mandos de la tarjeta.
+pub(super) fn controls(control: &File) -> io::Result<Vec<String>> {
+    let mut l = Block::<LIST_SIZE>::new();
+    call(control, LIST, l.0.as_mut_ptr())?;
+    let count = l.u32(12).min(4096);
+    let mut ids = vec![0u8; count as usize * 64];
+    l.set(4, count);
+    l.set_long(16, ids.as_mut_ptr() as usize as i64);
+    call(control, LIST, l.0.as_mut_ptr())?;
+    Ok(ids.chunks_exact(64).take(l.u32(8) as usize).map(|id| String::from_utf8_lossy(id[16..60].split(|b| *b == 0).next().unwrap_or(&[])).into_owned()).collect())
+}
+
+type Route = &'static [(&'static str, Value<'static>, Value<'static>)];
 
 const SPEAKER: Route = &[
     ("PRI_MI2S_RX Audio Mixer MultiMedia1", Number(1), Number(0)),
@@ -125,17 +143,19 @@ impl Drop for Path {
 
 // ---- Flujo de sonido ----
 
-const HW_PARAMS: u32 = 0xc260_4111; // 608 bytes
-const SW_PARAMS: u32 = 0xc088_4113; // 136 bytes
+const HW_SIZE: usize = if LONG == 8 { 608 } else { 604 };
+const SW_SIZE: usize = if LONG == 8 { 136 } else { 104 };
+const HW_PARAMS: u32 = 0xc000_4111 | (HW_SIZE as u32) << 16;
+const SW_PARAMS: u32 = 0xc000_4113 | (SW_SIZE as u32) << 16;
 const PREPARE: u32 = 0x4140;
 const START: u32 = 0x4142;
 const DROP: u32 = 0x4143;
-const WRITE_FRAMES: u32 = 0x4018_4150; // struct snd_xferi, 24 bytes
+const WRITE_FRAMES: u32 = 0x4000_4150 | (3 * LONG as u32) << 16; // struct snd_xferi
 
 /// Muestras de 16 bits, `periods` trozos de `period` muestras por canal.
-fn stream(node: &str, channels: u32, rate: u32, period: u32, periods: u32) -> io::Result<File> {
+pub(super) fn stream(node: &str, channels: u32, rate: u32, period: u32, periods: u32) -> io::Result<File> {
     let file = File::options().read(true).write(true).open(format!("/dev/snd/{node}"))?;
-    let mut hw = Block::<608>::new();
+    let mut hw = Block::<HW_SIZE>::new();
     for (i, bit) in [3u32, 2, 0].into_iter().enumerate() { // acceso intercalado, S16_LE, normal
         hw.set(4 + 32 * i, 1 << bit);
     }
@@ -149,17 +169,40 @@ fn stream(node: &str, channels: u32, rate: u32, period: u32, periods: u32) -> io
     hw.set(512, u32::MAX);
     hw.set(520, u32::MAX);
     call(&file, HW_PARAMS, hw.0.as_mut_ptr())?;
-    let size = u64::from(period * periods);
-    let mut sw = Block::<136>::new();
+    let size = i64::from(period * periods);
+    let mut sw = Block::<SW_SIZE>::new();
     sw.set(4, 1);
-    for (at, v) in [(16, 1), (32, size / 2), (40, size), (64, size << (30 - size.ilog2().min(30)))] { sw.set64(at, v); }
+    // avail_min, umbral de inicio, el de parada y el límite de la cuenta.
+    let first = if LONG == 8 { 16 } else { 12 };
+    for (n, v) in [(0, 1), (2, size / 2), (3, size), (6, size << (30 - size.ilog2().min(30)))] { sw.set_long(first + n * LONG, v); }
     call(&file, SW_PARAMS, sw.0.as_mut_ptr())?;
     call(&file, PREPARE, std::ptr::null_mut())?;
     Ok(file)
 }
 
-fn write_frames(file: &File, stereo: &[i16]) -> io::Result<()> {
-    let mut x = [0u64, stereo.as_ptr() as u64, stereo.len() as u64 / 2];
+/// Entre qué valores se deja la tarjeta: (bytes por trozo, trozos, bytes en total).
+pub(super) fn limits(node: &str, channels: u32, rate: u32) -> io::Result<[(u32, u32); 3]> {
+    const HW_REFINE: u32 = 0xc000_4110 | (HW_SIZE as u32) << 16;
+    let file = File::options().read(true).write(true).open(format!("/dev/snd/{node}"))?;
+    let mut hw = Block::<HW_SIZE>::new();
+    for (i, bit) in [3u32, 2, 0].into_iter().enumerate() { hw.set(4 + 32 * i, 1 << bit); }
+    for i in 0..12 { hw.set(260 + 12 * i + 4, u32::MAX); }
+    for (which, v) in [(0, 16), (1, 16 * channels), (2, channels), (3, rate)] {
+        hw.set(260 + 12 * which, v);
+        hw.set(260 + 12 * which + 4, v);
+        hw.set(260 + 12 * which + 8, 4);
+    }
+    hw.set(512, u32::MAX);
+    hw.set(520, u32::MAX);
+    call(&file, HW_REFINE, hw.0.as_mut_ptr())?;
+    Ok([6, 7, 10].map(|i| (hw.u32(260 + 12 * i), hw.u32(260 + 12 * i + 4))))
+}
+
+/// Tras quedarse sin datos, a seguir.
+pub(super) fn again(file: &File) -> io::Result<()> { call(file, PREPARE, std::ptr::null_mut()) }
+
+pub(super) fn write_frames(file: &File, stereo: &[i16]) -> io::Result<()> {
+    let mut x = [0usize, stereo.as_ptr() as usize, stereo.len() / 2];
     call(file, WRITE_FRAMES, x.as_mut_ptr().cast())
 }
 

@@ -58,10 +58,14 @@ fn intern_key(key: &FieldKey) -> &'static FieldKey {
     k
 }
 
+/// Clase, nombre y tipo de un campo, prestados: se busca sin copiarlos.
+#[derive(PartialEq, Eq, Hash)]
+struct Parts<'a>(&'a str, &'a str, &'a str);
+
 /// Qué campo va en cada hueco.
 pub(crate) struct Shape {
     keys: Vec<&'static FieldKey>,
-    index: OnceLock<FxMap<&'static FieldKey, u32>>,
+    index: OnceLock<FxMap<Parts<'static>, u32>>,
     /// Forma que resulta de añadir un campo.
     next: Mutex<Vec<(&'static FieldKey, &'static Shape)>>,
 }
@@ -70,6 +74,16 @@ pub(crate) struct Shape {
 /// como diccionario no deben crear formas sin fin.
 const MAX_SLOTS: usize = 512;
 const MAX_NEXT: usize = 64;
+
+/// "sparse:12", "textwatcher:7": nombres hechos sobre la marcha. Los de las
+/// vistas ("view:visibility", "a2:needLayout") son siempre los mismos.
+fn made_up(name: &str) -> bool {
+    match name.split_once(':') {
+        None => false,
+        Some(("view" | "a2" | "anim" | "gl", rest)) => rest.bytes().any(|b| b == b':' || b.is_ascii_digit()),
+        Some(_) => true,
+    }
+}
 
 impl Shape {
     fn empty() -> &'static Shape {
@@ -82,12 +96,14 @@ impl Shape {
     #[inline]
     pub(crate) fn id(&'static self) -> usize { self as *const Shape as usize }
 
-    pub(crate) fn slot(&self, key: &FieldKey) -> Option<usize> {
+    pub(crate) fn slot(&self, key: &FieldKey) -> Option<usize> { self.slot_of(&key.0, &key.1, &key.2) }
+
+    pub(crate) fn slot_of(&self, class: &str, name: &str, ty: &str) -> Option<usize> {
         if self.keys.len() <= 4 {
-            return self.keys.iter().position(|k| k.1 == key.1 && k.0 == key.0 && k.2 == key.2);
+            return self.keys.iter().position(|k| k.1 == name && k.0 == class && k.2 == ty);
         }
-        let index = self.index.get_or_init(|| self.keys.iter().enumerate().map(|(i, k)| (*k, i as u32)).collect());
-        index.get(key).map(|i| *i as usize)
+        let index: &FxMap<Parts<'_>, u32> = self.index.get_or_init(|| self.keys.iter().enumerate().map(|(i, k)| (Parts(&k.0, &k.1, &k.2), i as u32)).collect());
+        index.get(&Parts(class, name, ty)).map(|i| *i as usize)
     }
 
     /// Huecos con ese nombre y tipo, los declare quien los declare.
@@ -96,8 +112,7 @@ impl Shape {
     }
 
     fn with(&'static self, key: &FieldKey) -> Option<&'static Shape> {
-        // "sparse:12", "textwatcher:7": nombres hechos sobre la marcha.
-        if self.keys.len() >= MAX_SLOTS || key.1.contains(':') { return None; }
+        if self.keys.len() >= MAX_SLOTS || made_up(&key.1) { return None; }
         let mut next = self.next.lock().unwrap();
         if let Some((_, s)) = next.iter().find(|(k, _)| **k == *key) { return Some(s); }
         if next.len() >= MAX_NEXT && !self.keys.is_empty() { return None; }
@@ -158,6 +173,20 @@ impl FieldMap {
     pub fn get(&self, key: &FieldKey) -> Option<&u32> {
         if let Some(s) = self.shape.slot(key).and_then(|i| self.slots.get(i)).filter(|s| s.set != 0) { return Some(&s.value); }
         self.extra.as_ref()?.get(key)
+    }
+    /// Como `get`, sin tener que montar la clave.
+    pub(crate) fn read(&self, class: &str, name: &str, ty: &str) -> Option<u32> {
+        if let Some(v) = self.shape.slot_of(class, name, ty).and_then(|i| self.at(i)) { return Some(v); }
+        let extra = self.extra.as_ref()?;
+        if extra.len() <= 12 { return extra.iter().find(|(k, _)| k.1 == name && k.0 == class && k.2 == ty).map(|(_, v)| *v); }
+        extra.get(&(class.to_string(), name.to_string(), ty.to_string())).copied()
+    }
+    /// Como `insert`, sin montar la clave si el campo ya tiene hueco.
+    pub(crate) fn write(&mut self, class: &str, name: &str, ty: &str, value: u32) {
+        match self.shape.slot_of(class, name, ty) {
+            Some(i) => self.put_at(i, value),
+            None => { self.insert((class.to_string(), name.to_string(), ty.to_string()), value); }
+        }
     }
     pub fn get_mut(&mut self, key: &FieldKey) -> Option<&mut u32> {
         if let Some(i) = self.shape.slot(key) {
@@ -309,6 +338,18 @@ mod tests {
         *m.get_mut(&k("b")).unwrap() += 1;
         assert_eq!(m.at(shape.slot(&k("b")).unwrap()), Some(8));
         assert_eq!((m.remove(&k("b")), m.contains_key(&k("b"))), (Some(8), false));
+    }
+
+    #[test]
+    fn read_and_write_agree_with_the_map() {
+        let mut m = FieldMap::default();
+        for i in 0..9 { m.write("LA;", &format!("f{i}"), "I", i); }
+        m.write("LA;", "sparse:1", "I", 77);
+        m.write("LA;", "view:visibility", "I", 5);
+        assert_eq!((m.read("LA;", "view:visibility", "I"), m.extra.as_ref().map(|e| e.len())), (Some(5), Some(1)));
+        m.write("LA;", "f3", "I", 30);
+        assert_eq!((m.read("LA;", "f3", "I"), m.get(&k("f3")), m.read("LA;", "f8", "I")), (Some(30), Some(&30), Some(8)));
+        assert_eq!((m.read("LA;", "sparse:1", "I"), m.read("LB;", "f3", "I"), m.read("LA;", "f3", "F")), (Some(77), None, None));
     }
 
     #[test]

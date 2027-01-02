@@ -12,6 +12,13 @@ use std::time::{Duration, Instant};
 
 const DRIVER: &str = "/vendor/lib/modules/pronto_wlan.ko";
 
+#[cfg(any(feature = "s3mini", test))]
+#[path = "wifi_s3.rs"]
+mod s3;
+#[cfg(any(feature = "m7", test))]
+#[path = "wifi_m7.rs"]
+mod m7;
+
 fn say(msg: &str) { crate::log_sync(&format!("wifi: {msg}")); }
 
 fn numbers(dev: &Path) -> Option<(u32, u32)> {
@@ -39,6 +46,10 @@ pub(super) fn partition(blocks: &Path, name: &str) -> Option<PathBuf> {
 pub(super) fn mount_ro(name: &str, target: &str, fstype: &str, options: &str) -> io::Result<()> {
     if crate::is_mounted(target) { return Ok(()); }
     let dir = partition(Path::new("/sys/class/block"), name).ok_or_else(|| io::Error::other("no existe la partición"))?;
+    mount_block_ro(&dir, name, target, fstype, options)
+}
+
+fn mount_block_ro(dir: &Path, name: &str, target: &str, fstype: &str, options: &str) -> io::Result<()> {
     let device = format!("/dev/block-{name}");
     node(&device, libc::S_IFBLK, &dir.join("dev"))?;
     let _ = fs::create_dir_all(target);
@@ -58,19 +69,28 @@ fn load_driver() -> io::Result<()> {
     Ok(())
 }
 
+/// En el S3 mini un atasco deja sin botones: al siguiente arranque no se repite.
+const CHANCES: u32 = if crate::SUPERVISED { 1 } else { 2 };
+
 /// Enciende el chip. Tarda unos segundos: va en su propio hilo, con
 /// `/vendor` ya montado.
 pub(super) fn start() {
-    let trial = match crate::trial::begin("wifi", 2) {
+    let trial = match crate::trial::begin("wifi", CHANCES) {
         Ok(Some(t)) => t,
         Ok(None) => {
-            say("dos intentos seguidos no terminaron: espera a que se encienda en Ajustes");
+            say("el último intento no terminó: espera a que se encienda en Ajustes");
             crate::station::wait_for_switch();
-            match crate::trial::begin("wifi", 2) { Ok(Some(t)) => t, _ => return say("no se enciende") }
+            match crate::trial::begin("wifi", CHANCES) { Ok(Some(t)) => t, _ => return say("no se enciende") }
         }
         Err(e) => return say(&format!("sin sitio para la marca de seguridad ({e}): no se enciende")),
     };
-    if !bring_up() { return trial.passed(); }
+    #[cfg(feature = "s3mini")]
+    let ready = s3::bring_up();
+    #[cfg(feature = "m7")]
+    let ready = m7::bring_up();
+    #[cfg(not(any(feature = "s3mini", feature = "m7")))]
+    let ready = bring_up();
+    if !ready { return trial.passed(); }
     // Buscar redes también es parte de la prueba.
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(8));

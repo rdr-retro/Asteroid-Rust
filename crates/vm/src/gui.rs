@@ -38,11 +38,13 @@ static MODERN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::ne
 pub fn set_modern(on: bool) { MODERN.store(on, std::sync::atomic::Ordering::Relaxed); }
 pub fn modern() -> bool { MODERN.load(std::sync::atomic::Ordering::Relaxed) }
 /// Bits de clave de caché: el mismo tamaño mide distinto en cada perfil.
-fn size_key(size: f32) -> u32 { size.to_bits() ^ ((modern() as u32) << 31) ^ FAMILY.with(|f| f.get()) as u32 }
+fn size_key(size: f32) -> u32 { size.to_bits() ^ ((modern() as u32) << 31) ^ FAMILY.with(|f| f.get()) as u32 ^ SCALE_X.with(|f| f.get()).wrapping_sub(100) << 8 }
 
 thread_local! {
     /// Familia del texto que se mide o dibuja: 0 sans, 1 serif, 2 monospace,
     /// 3 serif cursiva, 4 sans media (Roboto Medium), 5 Storopia.
+    /// `textScaleX`, en centésimas.
+    static SCALE_X: std::cell::Cell<u32> = const { std::cell::Cell::new(100) };
     static FAMILY: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
 
@@ -60,12 +62,15 @@ pub fn font_family(name: &str) -> u8 {
     }
 }
 
-pub(crate) struct FamilyScope(u8);
+pub(crate) struct FamilyScope(u8, u32);
 impl FamilyScope {
-    pub(crate) fn new(family: u8) -> Self { FamilyScope(FAMILY.with(|f| f.replace(family))) }
+    pub(crate) fn new(family: u8) -> Self { Self::scaled(family, 1.0) }
+    fn scaled(family: u8, x: f32) -> Self {
+        FamilyScope(FAMILY.with(|f| f.replace(family)), SCALE_X.with(|f| f.replace((x * 100.0).round().clamp(10.0, 400.0) as u32)))
+    }
 }
 impl Drop for FamilyScope {
-    fn drop(&mut self) { FAMILY.with(|f| f.set(self.0)); }
+    fn drop(&mut self) { FAMILY.with(|f| f.set(self.0)); SCALE_X.with(|f| f.set(self.1)); }
 }
 
 /// Tramo con estilo dentro del texto (índices de carácter).
@@ -97,6 +102,7 @@ pub fn sp(v: f32) -> f32 {
 }
 /// Status bar height in px at the current density (25dp).
 pub fn status_bar_h() -> i32 {
+    if mini() { return dp(mini::BAR_DP); }
     dp(STATUS_BAR_H as f32)
 }
 
@@ -373,6 +379,8 @@ impl GuiImage {
 #[derive(Debug, Clone, PartialEq)]
 pub struct NotificationItem {
     pub app_label: String,
+    /// El icono que le puso la app, si se sabe.
+    pub icon: Option<std::sync::Arc<GuiImage>>,
     pub title: String,
     pub text: String,
     pub ticker: String,
@@ -462,10 +470,15 @@ pub fn dialog_hit(x: i32, y: i32, width: i32, height: i32, d: &DialogItem) -> Di
 
 /// Options/context menu panel (classic Android 2 bottom panel).
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct MenuPanel { pub title: String, pub items: Vec<String> }
+pub struct MenuPanel {
+    pub title: String,
+    pub items: Vec<String>,
+    /// Iconos de cada entrada (solo los dibuja el Galaxy Mini).
+    pub icons: Vec<Option<GuiImage>>,
+}
 /// Menu row height in dp.
 pub const MENU_ROW_H: i32 = 52;
-pub fn menu_row_h() -> i32 { dp(MENU_ROW_H as f32) }
+pub fn menu_row_h() -> i32 { if mini() { dp(66.0) } else { dp(MENU_ROW_H as f32) } }
 pub fn menu_height(m: &MenuPanel) -> i32 {
     let rows = (m.items.len() as i32).clamp(1, 6);
     let cols = if m.items.len() > 3 { 3 } else { m.items.len().max(1) as i32 };
@@ -487,9 +500,23 @@ pub fn menu_hit(x: i32, y: i32, width: i32, height: i32, m: &MenuPanel) -> Optio
 }
 
 /// On-screen keyboard (basic QWERTY, Android 2 style dark keys).
-/// Keyboard height in dp.
-pub const KEYBOARD_H: i32 = 168;
-pub fn keyboard_h() -> i32 { dp(KEYBOARD_H as f32) }
+/// Alto de cada fila de teclas y margen bajo la última, en dp. Raúl,
+/// 2026-12-29: teclas más alargadas (eran 33,6; probó 38 y las quiso más) y el
+/// teclado más arriba (no había margen); luego, espacio también encima. Los
+/// márgenes son los mismos que en la app.
+const KEY_ROW_H: f32 = 46.0;
+const KEYBOARD_ABOVE: f32 = 24.0;
+const KEYBOARD_BELOW: f32 = 14.0;
+fn keyboard_margins() -> i32 { dp(KEYBOARD_ABOVE) + dp(KEYBOARD_BELOW) }
+static SCREEN_H: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+pub(crate) fn set_screen_h(h: i32) { SCREEN_H.store(h, std::sync::atomic::Ordering::Relaxed); }
+fn key_row_h() -> i32 { (keyboard_h() - keyboard_margins()) / 5 }
+/// Alto del teclado: con la pantalla tumbada, como mucho la mitad.
+pub fn keyboard_h() -> i32 {
+    if mini() { return mini_keys::height(); }
+    let full = 5 * dp(KEY_ROW_H) + keyboard_margins();
+    match SCREEN_H.load(std::sync::atomic::Ordering::Relaxed) { 0 => full, h => full.min(h / 2) }
+}
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum KeyHit { Char(char), Backspace, Enter, Space, Hide, Shift, Symbols }
 
@@ -518,7 +545,7 @@ pub(crate) fn turn_key_page(key: KeyHit) {
 /// Las teclas con su sitio, en una pantalla que acaba en `height`.
 fn keys(width: i32, height: i32) -> Vec<(KeyHit, String, (i32, i32, i32, i32))> {
     let page = KEY_PAGE.load(std::sync::atomic::Ordering::Relaxed);
-    let (top, row_h) = (height - keyboard_h(), keyboard_h() / 5);
+    let (top, row_h) = (height - keyboard_h() + dp(KEYBOARD_ABOVE), key_row_h());
     let mut out = Vec::new();
     let mut row = |r: i32, keys: Vec<(KeyHit, String, i32)>| {
         let total: i32 = keys.iter().map(|k| k.2).sum();
@@ -542,8 +569,11 @@ fn keys(width: i32, height: i32) -> Vec<(KeyHit, String, (i32, i32, i32, i32))> 
 }
 
 pub fn keyboard_hit(x: i32, y: i32, width: i32, height: i32) -> Option<KeyHit> {
+    if mini() { return mini_keys::hit(KEY_PAGE.load(std::sync::atomic::Ordering::Relaxed), x, y, width, height); }
     if y < height - keyboard_h() { return None; }
-    let y = y.min(height - keyboard_h() + keyboard_h() / 5 * 5 - 1);
+    // Cada margen cuenta como la fila que tiene al lado.
+    let first = height - keyboard_h() + dp(KEYBOARD_ABOVE);
+    let y = y.clamp(first, first + 5 * key_row_h() - 1);
     keys(width, height).into_iter().find(|(_, _, (kx, ky, kw, kh))| x >= *kx && x < kx + kw && y >= *ky && y < ky + kh).map(|k| k.0)
 }
 
@@ -659,6 +689,12 @@ pub fn nav_hit(x: i32, y: i32, width: i32, height: i32) -> Option<NavButton> {
 
 mod charging;
 mod keyguard;
+pub(crate) mod mini;
+pub(crate) mod mini_keys;
+pub(crate) mod mini_panels;
+pub use mini_panels::{PowerRows, VolumeView};
+pub(crate) mod mini_lock;
+pub use mini::{framework_art, mini, mini_keys, set_mini};
 mod power_menu;
 mod systemui17;
 pub use charging::ChargeAnim;
@@ -838,6 +874,8 @@ pub struct ViewNode {
     pub text_shadow: Option<TextShadow>,
     pub text_runs: Vec<TextRun>,
     pub family: u8,
+    /// `android:textScaleX`: lo que se estrecha la letra.
+    pub text_scale_x: f32,
     /// Sombra de elevación (px) y contorno relativo con su radio.
     pub elevation: f32,
     pub outline: Option<[i32; 4]>,
@@ -888,6 +926,13 @@ pub struct ViewNode {
 }
 
 impl ViewNode {
+    /// `android:lineSpacingExtra`, en píxeles.
+    pub fn line_extra(&self) -> i32 {
+        let Some((_, d, 5)) = self.raw_attrs.iter().find(|a| a.0 == 0x0101_0217) else { return 0 };
+        let v = (d & !0xff) as f32 / 256.0 * [1.0, 1.0 / 128.0, 1.0 / 32768.0, 1.0 / 8_388_608.0][(d >> 4 & 3) as usize];
+        (match d & 15 { 1 => v * density(), 2 => sp(v), _ => v }).round() as i32
+    }
+
     pub(crate) fn drawer_limits(&self, handle_height: i32) -> (i32, i32) {
         let offset = |key| self.raw_attrs.iter().find(|a| a.0 == key)
             .map_or(0, |a| crate::android::complex_to_dimension(a.1 as u32, density()) as i32);
@@ -1002,6 +1047,7 @@ impl ViewNode {
             text_shadow: None,
             text_runs: Vec::new(),
             family: 0,
+            text_scale_x: 1.0,
             elevation: 0.0,
             outline: None,
             outline_radius: 0.0,
@@ -1074,7 +1120,8 @@ impl ViewNode {
             // An enabled-only selector can be the resting image of a
             // drawer handle. A state_window_focused item alone
             // must not paint the focused background on every cell.
-            if !self.pressed && !self.focused && !self.selected
+            // El Mini elige como Android: el primero que cumple.
+            if !mini::mini() && !self.pressed && !self.focused && !self.selected
                 && states.iter().any(|(name, _)| name != "state_enabled" && !self.extra_states.iter().any(|s| s == name)) {
                 continue;
             }
@@ -1213,6 +1260,10 @@ pub trait ResourceProvider: Send {
     /// ?attr references inside the style are resolved via the theme.
     /// El estilo (o un padre) define el atributo, aunque no se pueda resolver.
     fn style_has(&self, _style_id: u32, _attr_id: u32) -> bool { false }
+    /// Lo que crece aquí un píxel de la pantalla para la que se hizo la app.
+    fn pixel(&self) -> f32 { 1.0 }
+    /// Este diseño es el de `layout-small`, el de una pantalla de 240x320.
+    fn layout_is_small(&self, _layout: u32) -> bool { false }
     /// Primer estilo de la plataforma del que hereda (0 si ninguno).
     fn style_platform(&self, _style_id: u32) -> u32 { 0 }
     fn style_value(&self, _style_id: u32, _attr_id: u32) -> Option<(u8, u32, Option<String>)> {
@@ -1580,7 +1631,45 @@ fn adler32(data: &[u8]) -> u32 {
 use ab_glyph::{point, Font, FontArc, Glyph, PxScale, ScaleFont};
 use std::sync::OnceLock;
 
+/// Fuentes que traen las apps (`Typeface.createFromAsset`). Cada archivo se
+/// lee una vez; su familia es `OWN_FONT` más su puesto en la lista.
+struct OwnFont { mark: u64, face: &'static FontArc, /* top, ascent, descent, bottom por em */ tall: [f32; 4] }
+const OWN_FONT: u8 = 16;
+static OWN_FONTS: std::sync::RwLock<Vec<OwnFont>> = std::sync::RwLock::new(Vec::new());
+
+/// La familia de una fuente, o nada si no se entiende el archivo.
+pub(crate) fn own_font(bytes: Vec<u8>) -> Option<u8> {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut h);
+    let mark = h.finish();
+    let mut list = OWN_FONTS.write().unwrap_or_else(|e| e.into_inner());
+    if let Some(i) = list.iter().position(|f| f.mark == mark) { return Some(OWN_FONT + i as u8); }
+    if list.len() >= (u8::MAX - OWN_FONT) as usize { return None; }
+    let tall = font_tall(&bytes)?;
+    let face = FontArc::try_from_vec(bytes).ok()?;
+    list.push(OwnFont { mark, face: Box::leak(Box::new(face)), tall });
+    Some(OWN_FONT + (list.len() - 1) as u8)
+}
+
+/// Lo que sube y baja una fuente, de sus tablas `head` y `hhea`.
+fn font_tall(d: &[u8]) -> Option<[f32; 4]> {
+    let u16_at = |i: usize| Some(u16::from_be_bytes(d.get(i..i + 2)?.try_into().ok()?));
+    let table = |name: &[u8]| (0..u16_at(4)? as usize).map(|i| 12 + 16 * i).find(|a| d.get(*a..a + 4) == Some(name))
+        .and_then(|a| Some(u32::from_be_bytes(d.get(a + 8..a + 12)?.try_into().ok()?) as usize));
+    let (head, hhea) = (table(b"head")?, table(b"hhea")?);
+    let em = u16_at(head + 18).filter(|e| *e > 0)? as f32;
+    let part = |i: usize| Some(-(u16_at(i)? as i16 as f32) / em);
+    Some([part(head + 42)?, part(hhea + 4)?, part(hhea + 6)?, part(head + 38)?])
+}
+
+fn own<T>(get: impl Fn(&OwnFont) -> T) -> Option<T> {
+    let i = FAMILY.with(|f| f.get()).checked_sub(OWN_FONT)?;
+    OWN_FONTS.read().unwrap_or_else(|e| e.into_inner()).get(i as usize).map(get)
+}
+
 fn font(bold: bool) -> &'static FontArc {
+    if let Some(f) = own(|f| f.face) { return f; }
     if modern() {
         static SERIF: OnceLock<FontArc> = OnceLock::new();
         static ITALIC: OnceLock<FontArc> = OnceLock::new();
@@ -1630,22 +1719,63 @@ fn font_mono() -> &'static FontArc {
 /// Fuente que tiene el carácter: la principal o la de símbolos.
 fn font_for(ch: char, bold: bool) -> &'static FontArc {
     let main = font(bold);
+    if main.glyph_id(ch).0 == 0 && own(|_| ()).is_some() {
+        // Lo que no trae la fuente de la app, con la del sistema.
+        let _family = FamilyScope::new(0);
+        return font_for(ch, bold);
+    }
     if !modern() || ch.is_ascii() || main.glyph_id(ch).0 != 0 { return main; }
     static SYMBOLS: OnceLock<FontArc> = OnceLock::new();
     let sym = SYMBOLS.get_or_init(|| FontArc::try_from_slice(include_bytes!("../assets/fonts/NotoSansSymbols-Subset.ttf")).expect("símbolos"));
     if sym.glyph_id(ch).0 != 0 { sym } else { main }
 }
 
+/// Aquí la letra mide lo que en Android: el tamaño es el em de la fuente.
+pub(crate) fn exact() -> bool { modern() || mini::mini() }
+
+/// `Paint.getFontMetrics` de Droid Sans: top, ascent, descent y bottom.
+pub(crate) fn font_metrics(size: f32, bold: bool) -> [f32; 4] {
+    if let Some(t) = own(|f| f.tall) { return t.map(|v| v * size); }
+    let (top, bottom) = if bold { (-2189.0, 600.0) } else { (-2146.0, 555.0) };
+    [top, -1901.0, 483.0, bottom].map(|v| v * size / 2048.0)
+}
+
+/// `Paint.getFontMetricsInt`, con el redondeo de Android 2.
+pub(crate) fn font_metrics_int(size: f32, bold: bool) -> [i32; 4] {
+    let m = font_metrics(size, bold);
+    [m[0].floor() as i32, m[1].round() as i32, m[2].round() as i32, m[3].ceil() as i32]
+}
+
+/// `Paint.getTextBounds`: lo que se pinta, respecto al inicio de la línea base.
+pub(crate) fn text_bounds(text: &str, size: f32, bold: bool) -> (i32, i32, i32, i32) {
+    let ascent = -font_metrics_int(size, bold)[1];
+    text_coverage_uncached(0, 0, text, size, bold).iter().map(|p| (p.0, p.1 - ascent)).fold(None, |b: Option<(i32, i32, i32, i32)>, (x, y)| {
+        Some(b.map_or((x, y, x + 1, y + 1), |b| (b.0.min(x), b.1.min(y), b.2.max(x + 1), b.3.max(y + 1))))
+    }).unwrap_or_default()
+}
+
+/// Lo que avanza cada letra. Android 2 lo hace en píxeles enteros y sin
+/// acercar parejas.
+fn advance(scaled: &impl ScaleFont<&'static FontArc>, prev: Option<ab_glyph::GlyphId>, id: ab_glyph::GlyphId) -> (f32, f32) {
+    if mini::mini() { return (0.0, scaled.h_advance(id).round()); }
+    (prev.map_or(0.0, |p| scaled.kern(p, id)), scaled.h_advance(id))
+}
+
 /// PxScale de ab_glyph es ascent-descent; textSize es el em.
 fn em_scale(f: &FontArc, size: f32) -> PxScale {
     let s = px_scale(size);
-    if !modern() { return s; }
-    PxScale::from(s.y * f.height_unscaled() / f.units_per_em().unwrap_or(2048.0))
+    if !exact() { return s; }
+    let y = s.y * f.height_unscaled() / f.units_per_em().unwrap_or(2048.0);
+    PxScale { x: y * SCALE_X.with(|x| x.get()) as f32 / 100.0, y }
 }
 
 /// includeFontPadding: aire sobre la primera línea y bajo la última
 /// (top/bottom frente a ascent/descent de Roboto).
 pub fn font_padding(size: f32) -> (i32, i32) {
+    if mini::mini() {
+        let m = font_metrics_int(size, false);
+        return (m[1] - m[0], m[3] - m[2]);
+    }
     if !modern() { return (0, 0); }
     ((size * 0.1284).round() as i32, (size * 0.0269).round() as i32)
 }
@@ -1663,7 +1793,7 @@ pub fn measure_text(text: &str, text_size_sp: f32, bold: bool) -> i32 {
 
 pub fn line_height(text_size_sp: f32) -> i32 {
     let scaled = font(false).as_scaled(em_scale(font(false), text_size_sp));
-    if modern() { return (scaled.ascent().round() - scaled.descent().round()) as i32; }
+    if exact() { return (scaled.ascent().round() - scaled.descent().round()) as i32; }
     (scaled.ascent() - scaled.descent() + scaled.line_gap()).ceil() as i32
 }
 
@@ -1715,6 +1845,19 @@ pub fn wrap_text(text: &str, max_width: i32, text_size_sp: f32, bold: bool) -> V
 }
 
 impl LabelMask {
+    fn runs(&self) -> &[TextSpan] {
+        self.runs.get_or_init(|| {
+            let mut out: Vec<TextSpan> = Vec::new();
+            for (i, &(x, y, _)) in self.pixels.iter().enumerate() {
+                match out.last_mut() {
+                    Some(r) if r.y == y && r.x + r.len as i32 == x => r.len += 1,
+                    _ => out.push(TextSpan { y, x, at: i as u32, len: 1 }),
+                }
+            }
+            out
+        })
+    }
+
     /// La cobertura difuminada; solo con algo escrito.
     fn shadow_mask(&self, blur: f32) -> std::cell::RefMut<'_, Option<ShadowMask>> {
         let (coverage, radius) = (&self.pixels, blur.to_bits());
@@ -1760,10 +1903,15 @@ impl LabelMask {
     }
 }
 
+/// `len` puntos seguidos de una fila; el primero es `pixels[at]`.
+struct TextSpan { y: i32, x: i32, at: u32, len: u32 }
+
 /// Glyphs are relative to the label origin. Keep the same mask when
 /// scrolling. Bound both the number of strings and the total coverage size.
 struct LabelMask {
     pixels: Vec<(i32, i32, f32)>,
+    /// `pixels` por tramos seguidos de una fila.
+    runs: std::cell::OnceCell<Vec<TextSpan>>,
     /// La misma cobertura como imagen, con su esquina, para la GPU.
     texture: std::cell::OnceCell<(std::sync::Arc<crate::record::Texture>, i32, i32)>,
     shadow: std::cell::RefCell<Option<ShadowMask>>,
@@ -1796,6 +1944,7 @@ fn text_coverage(text: &str, size: f32, bold: bool) -> std::rc::Rc<LabelMask> {
         if let Some(hit) = cache.borrow().0.get(&key) { return hit.clone(); }
         let mask = std::rc::Rc::new(LabelMask {
             pixels: text_coverage_uncached(0, 0, text, size, bold),
+            runs: Default::default(),
             texture: Default::default(),
             shadow: Default::default(),
         });
@@ -1815,7 +1964,8 @@ fn text_coverage(text: &str, size: f32, bold: bool) -> std::rc::Rc<LabelMask> {
 
 fn text_coverage_uncached(x: i32, y: i32, text: &str, text_size_sp: f32, bold: bool) -> Vec<(i32, i32, f32)> {
     let main = font(bold);
-    let baseline = y as f32 + main.as_scaled(em_scale(main, text_size_sp)).ascent();
+    let ascent = main.as_scaled(em_scale(main, text_size_sp)).ascent();
+    let baseline = y as f32 + if mini::mini() { ascent.round() } else { ascent };
     let mut caret = x as f32;
     let mut prev: Option<ab_glyph::GlyphId> = None;
     let mut out = Vec::new();
@@ -1826,11 +1976,10 @@ fn text_coverage_uncached(x: i32, y: i32, text: &str, text_size_sp: f32, bold: b
         let scale = em_scale(f, text_size_sp);
         let scaled = f.as_scaled(scale);
         let id = scaled.glyph_id(ch);
-        if let Some(p) = prev {
-            caret += scaled.kern(p, id);
-        }
+        let (kern, wide) = advance(&scaled, prev, id);
+        caret += kern;
         let glyph: Glyph = id.with_scale_and_position(scale, point(caret, baseline));
-        caret += scaled.h_advance(id);
+        caret += wide;
         prev = Some(id);
         if let Some(outlined) = f.outline_glyph(glyph) {
             let bounds = outlined.px_bounds();
@@ -1865,13 +2014,20 @@ pub(crate) fn draw_text(
         return;
     }
     let base_alpha = (color >> 24) & 0xff;
-    for &(gx, gy, coverage) in &text_coverage(text, text_size_sp, bold).pixels {
-        let (px, py) = (x + gx, y + gy);
-        if in_clip(clip, px, py) {
-            let a = (coverage * base_alpha as f32).round() as u32;
-            if a > 0 {
-                fb.blend_pixel(px, py, (a.min(255) << 24) | (color & 0x00ff_ffff));
-            }
+    let (left, top) = (clip.0.max(0), clip.1.max(0));
+    let (right, bottom) = ((clip.0 + clip.2).min(fb.width as i32), (clip.1 + clip.3).min(fb.height as i32));
+    if base_alpha == 0 || left >= right || top >= bottom { return; }
+    let (mask, ink) = (text_coverage(text, text_size_sp, bold), color & 0x00ff_ffff);
+    for run in mask.runs() {
+        let (py, px) = (y + run.y, x + run.x);
+        let (from, to) = (left.max(px), right.min(px + run.len as i32));
+        if py < top || py >= bottom || from >= to { continue; }
+        let cover = &mask.pixels[run.at as usize..][(from - px) as usize..(to - px) as usize];
+        let row = &mut fb.pixels[py as usize * fb.width..][from as usize..to as usize];
+        for (d, &(_, _, coverage)) in row.iter_mut().zip(cover) {
+            // La cobertura es positiva: sumar medio y cortar es redondear.
+            let a = ((coverage * base_alpha as f32 + 0.5) as u32).min(255);
+            if a > 0 { *d = blend_over(a << 24 | ink, *d); }
         }
     }
 }
@@ -2085,7 +2241,7 @@ fn draw_text_on_image_clipped(img: &mut GuiImage, clip: (i32, i32, i32, i32), x:
 
 /// De la línea base al borde de arriba de la línea, en píxeles enteros.
 fn text_ascent(size: f32, bold: bool) -> f32 {
-    if modern() { font(bold).as_scaled(em_scale(font(bold), size)).ascent().round() }
+    if exact() { font(bold).as_scaled(em_scale(font(bold), size)).ascent().round() }
     else { (line_height(size) as f32 * 0.8).floor() }
 }
 
@@ -2329,6 +2485,12 @@ pub fn porter_duff_composite(src: u32, dst: u32, mode: PorterDuffMode) -> u32 {
         if src >> 24 == 0xff { return src; }
         if src >> 24 == 0 { return if dst >> 24 == 0 { 0 } else { dst }; }
         if dst >> 24 == 0 { return src; }
+        if dst >> 24 == 0xff { return over_opaque(src, dst); }
+        // La misma cuenta en enteros: alfa en 1/255² y un solo redondeo.
+        let (a, b) = (src >> 24, (dst >> 24) * (255 - (src >> 24)));
+        let out = a * 255 + b;
+        let mix = |k: u32| ((src >> k & 0xff) * a * 255 + (dst >> k & 0xff) * b + out / 2) / out;
+        return (out + 127) / 255 << 24 | mix(16) << 16 | mix(8) << 8 | mix(0);
     }
     let [sa, sr, sg, sb] = argb_parts(src);
     let [da, dr, dg, db] = argb_parts(dst);
@@ -2339,6 +2501,8 @@ pub fn porter_duff_composite(src: u32, dst: u32, mode: PorterDuffMode) -> u32 {
         Src => (sa, sc),
         Dst => (da, dc),
         Add => (sa + da, [sc[0] + dc[0], sc[1] + dc[1], sc[2] + dc[2]]),
+        // El `MULTIPLY` de PorterDuff también multiplica la transparencia.
+        Multiply if mini::mini() => (sa * da, [sc[0] * dc[0], sc[1] * dc[1], sc[2] * dc[2]]),
         Darken | Lighten | Multiply | Screen | Overlay => {
             let blend = |cb: f32, cs: f32| match mode {
                 Darken => cb.min(cs),
@@ -2605,6 +2769,8 @@ pub struct PaintData {
     /// 0 left, 1 center, 2 right (Paint.Align ordinals).
     pub text_align: i32,
     pub fake_bold: bool,
+    /// La fuente, como en `ViewNode::family`.
+    pub family: u8,
     pub underline: bool,
     pub strike_thru: bool,
     pub shadow: Option<TextShadow>,
@@ -2630,6 +2796,7 @@ impl Default for PaintData {
             text_size: 12.0,
             text_align: 0,
             fake_bold: false,
+            family: 0,
             underline: false,
             strike_thru: false,
             shadow: None,
@@ -3541,11 +3708,21 @@ fn raster_fill(
             let oy = if paint.anti_alias { ((py as f32 + 1.0).min(b) - (py as f32).max(t)).clamp(0.0, 1.0) } else { (fy >= t && fy < b) as u8 as f32 };
             if oy == 0.0 && !inverse { continue; }
             rows.clip_spans(clip, fy);
+            // Entre estas dos columnas la cobertura no cambia: van de una vez.
+            let whole = ((l.ceil() as i32 - x0).max(0) as u32, (r.floor() as i32 - x0).max(0) as u32);
             for &(from, to) in &rows.clip {
-                for i in from..to {
+                let mut i = from;
+                while i < to {
+                    if i >= whole.0 && i < whole.1 {
+                        let end = whole.1.min(to);
+                        push_run(&mut runs, i, end, if inverse { 1.0 - oy } else { oy });
+                        i = end;
+                        continue;
+                    }
                     let px = (x0 + i as i32) as f32;
                     let ox = if paint.anti_alias { ((px + 1.0).min(r) - px.max(l)).clamp(0.0, 1.0) } else { (px + 0.5 >= l && px + 0.5 < r) as u8 as f32 };
                     push_run(&mut runs, i, i + 1, if inverse { 1.0 - ox * oy } else { ox * oy });
+                    i += 1;
                 }
             }
         } else {
@@ -3703,16 +3880,19 @@ struct RowCover {
     /// Muestras sueltas por píxel, y píxeles enteros como diferencias.
     hits: Vec<i32>,
     whole: Vec<i32>,
+    /// Píxeles de `hits` y `whole` escritos en esta fila: en una figura ancha
+    /// son los bordes, y lo de en medio no hace falta mirarlo.
+    marks: Vec<u32>,
 }
 
 impl RowCover {
     fn new(x0: i32, w: usize, ss: u32) -> RowCover {
-        RowCover { x0, w, ss, shape: Vec::new(), clip: Vec::new(), part: Vec::new(), joined: Vec::new(), cross: Vec::new(), hits: vec![0; w + 1], whole: vec![0; w + 1] }
+        RowCover { x0, w, ss, shape: Vec::new(), clip: Vec::new(), part: Vec::new(), joined: Vec::new(), cross: Vec::new(), hits: vec![0; w + 1], whole: vec![0; w + 1], marks: Vec::new() }
     }
     fn samples(&self) -> u32 { self.w as u32 * self.ss }
     fn begin(&mut self) {
-        self.hits.fill(0);
-        self.whole.fill(0);
+        for &m in &self.marks { (self.hits[m as usize], self.whole[m as usize]) = (0, 0); }
+        self.marks.clear();
     }
     fn shape_spans(&mut self, edges: &Edges, y: f32, even_odd: bool, inverse: bool) {
         let n = self.samples();
@@ -3761,9 +3941,11 @@ impl RowCover {
         let ss = self.ss;
         for &(a, b) in &self.shape {
             let (p, q) = ((a / ss) as usize, (b / ss) as usize);
+            self.marks.extend([p as u32, q as u32]);
             if p == q {
                 self.hits[p] += (b - a) as i32;
             } else {
+                self.marks.push(p as u32 + 1);
                 self.hits[p] += (ss - a % ss) as i32;
                 self.hits[q] += (b % ss) as i32;
                 self.whole[p + 1] += ss as i32;
@@ -3771,19 +3953,17 @@ impl RowCover {
             }
         }
     }
-    fn finish(&self, runs: &mut Vec<Run>) {
-        let (mut whole, all) = (0, (self.ss * self.ss) as f32);
-        let (mut from, mut cover) = (0, 0);
-        for (i, (&step, &loose)) in self.whole[..self.w].iter().zip(&self.hits).enumerate() {
-            // Casi todos los píxeles son como el anterior.
-            if step | loose == 0 && cover == whole { continue; }
-            whole += step;
-            if whole + loose != cover {
-                push_run(runs, from, i as u32, cover as f32 / all);
-                (from, cover) = (i as u32, whole + loose);
-            }
+    fn finish(&mut self, runs: &mut Vec<Run>) {
+        let (mut whole, all, w) = (0, (self.ss * self.ss) as f32, self.w as u32);
+        self.marks.sort_unstable();
+        self.marks.dedup();
+        for (n, &m) in self.marks.iter().enumerate() {
+            if m >= w { break; }
+            whole += self.whole[m as usize];
+            push_run(runs, m, m + 1, (whole + self.hits[m as usize]) as f32 / all);
+            let next = self.marks.get(n + 1).map_or(w, |&x| x.min(w));
+            push_run(runs, m + 1, next, whole as f32 / all);
         }
-        push_run(runs, from, self.w as u32, cover as f32 / all);
     }
 }
 
@@ -3800,6 +3980,18 @@ fn over_opaque(src: u32, dst: u32) -> u32 {
     let rb = div((src & 0x00ff_00ff) * a + (dst & 0x00ff_00ff) * b);
     let g = div(((src >> 8) & 0xff) * a + ((dst >> 8) & 0xff) * b) & 0xff;
     0xff00_0000 | rb | (g << 8)
+}
+
+/// `src_over` de una fila entera, a trozos: lo vacío se salta, lo opaco se
+/// copia y sobre fondo opaco se mezcla de varios en varios.
+fn src_over_row(dst: &mut [u32], src: &[u32]) {
+    for (d, s) in dst.chunks_mut(32).zip(src.chunks(32)) {
+        let (all, any) = s.iter().fold((u32::MAX, 0), |(all, any), &p| (all & p, any | p));
+        if any >> 24 == 0 { continue; }
+        if all >> 24 == 0xff { d.copy_from_slice(s); }
+        else if d.iter().fold(u32::MAX, |all, &p| all & p) >> 24 == 0xff { for (d, &s) in d.iter_mut().zip(s) { *d = over_opaque(s, *d); } }
+        else { for (d, &s) in d.iter_mut().zip(s) { *d = porter_duff_composite(s, *d, PorterDuffMode::SrcOver); } }
+    }
 }
 
 #[inline]
@@ -4067,13 +4259,7 @@ pub(super) fn raster_fill(
                 let j = (dy + row) * img.width + dx;
                 let from = &src.pixels[i..i + w];
                 let to = &mut img.pixels[j..j + w];
-                if from.iter().all(|p| p >> 24 == 255) {
-                    to.copy_from_slice(from);
-                } else {
-                    for (&p, dst) in from.iter().zip(to) {
-                        *dst = porter_duff_composite(p, *dst, PorterDuffMode::SrcOver);
-                    }
-                }
+                src_over_row(to, from);
             }
             return;
         }
@@ -4277,6 +4463,15 @@ impl Canvas2D {
     pub fn draw_path(&self, img: &mut GuiImage, path: &PathData, paint: &PaintData) {
         self.draw_subpaths(img, &path.flatten(), path.fill_type, paint);
     }
+    /// El color, si pintar ese rectángulo deja la imagen entera de un color.
+    pub(crate) fn covers_all(&self, (l, t, r, b): (f32, f32, f32, f32), area: (f32, f32, f32, f32), paint: &PaintData) -> Option<u32> {
+        let m = self.matrix;
+        let whole = m == Matrix2D::translate(m.e, m.f) && self.clip.parts.is_empty()
+            && l + m.e <= area.0 && t + m.f <= area.1 && r + m.e >= area.2 && b + m.f >= area.3;
+        let flat = matches!(paint.style, PaintStyle::Fill) && paint.color >> 24 == 0xff && paint.mode() == PorterDuffMode::SrcOver
+            && paint.shader.is_none() && paint.color_filter.is_none() && paint.mask_filter.is_none() && paint.path_effect.is_none();
+        (whole && flat).then_some(paint.color)
+    }
     pub fn draw_rect(&self, img: &mut GuiImage, l: f32, t: f32, r: f32, b: f32, paint: &PaintData) {
         if crate::record::canvas_round(img, self, (l, t, r, b), (0.0, 0.0), paint) { return; }
         let mut path = PathData::new();
@@ -4401,13 +4596,7 @@ impl Canvas2D {
                 let j = (dy + row) * img.width + dx;
                 let from = &src.pixels[i..i + w];
                 let to = &mut img.pixels[j..j + w];
-                if from.iter().all(|p| p >> 24 == 255) {
-                    to.copy_from_slice(from);
-                } else {
-                    for (&p, dst) in from.iter().zip(to) {
-                        *dst = porter_duff_composite(p, *dst, PorterDuffMode::SrcOver);
-                    }
-                }
+                src_over_row(to, from);
             }
             return;
         }
@@ -4530,6 +4719,8 @@ impl Canvas2D {
         let columns: Vec<_> = (x0..x1).map(|px| split(inv.map(px as f32 + 0.5, 0.0).0, sw)).collect();
         let mode = paint.mode();
         let paint_alpha = paint.color >> 24;
+        // Un icono a su tamaño: tramos seguidos, sin mirar columna a columna.
+        let plain = !filter && inv.a == 1.0 && paint_alpha == 0xff && paint.color_filter.is_none() && mode == PorterDuffMode::SrcOver;
         let width = img.width;
         in_bands(&mut img.pixels[y0 as usize * width..y1 as usize * width], width, |top, pixels| {
         let mut rows = RowCover::new(x0, w, ss);
@@ -4553,6 +4744,11 @@ impl Canvas2D {
             let out = &mut line[x0 as usize..][..w];
             for &(from, to, cov) in &runs {
                 let span = from as usize..to as usize;
+                if plain && cov >= 1.0 {
+                    let at = columns[span.start].0;
+                    src_over_row(&mut out[span.clone()], &top[at..at + span.len()]);
+                    continue;
+                }
                 for (d, &(c0, c1, fx)) in out[span.clone()].iter_mut().zip(&columns[span]) {
                     let mut color = if filter { bilinear([top[c0], low[c0], top[c1], low[c1]], fx, fy) } else { top[c0] };
                     if paint_alpha != 0xff { color = ((color >> 24) * paint_alpha / 255) << 24 | color & 0x00ff_ffff; }
@@ -4685,6 +4881,7 @@ impl Canvas2D {
     /// canvas matrix+clip. Baseline at `y`, as in Android.
     pub fn draw_text(&self, img: &mut GuiImage, text: &str, x: f32, y: f32, paint: &PaintData) {
         if text.is_empty() || img.width == 0 || img.height == 0 { return; }
+        let _family = FamilyScope::new(paint.family);
         let size = if paint.text_size > 0.0 { paint.text_size } else { 12.0 };
         let width = measure_text_width(text, size, paint.fake_bold);
         let start_x = match paint.text_align {
@@ -4817,10 +5014,9 @@ fn measure_text_width_uncached(text: &str, text_size_sp: f32, bold: bool) -> f32
         let f = font_for(ch, bold);
         let scaled = f.as_scaled(em_scale(f, text_size_sp));
         let id = scaled.glyph_id(ch);
-        if let Some(p) = prev {
-            width += scaled.kern(p, id);
-        }
-        width += scaled.h_advance(id);
+        let (kern, wide) = advance(&scaled, prev, id);
+        width += kern;
+        width += wide;
         prev = Some(id);
     }
     width
@@ -4865,11 +5061,10 @@ pub fn text_outline_path(text: &str, x: f32, y: f32, size: f32, bold: bool) -> P
     let mut prev: Option<ab_glyph::GlyphId> = None;
     for ch in text.chars() {
         let id = scaled.glyph_id(ch);
-        if let Some(p) = prev {
-            caret += scaled.kern(p, id);
-        }
+        let (kern, wide) = advance(&scaled, prev, id);
+        caret += kern;
         let origin = caret;
-        caret += scaled.h_advance(id);
+        caret += wide;
         prev = Some(id);
         if let Some(outline) = f.outline(id) {
             // Outline points are font units, y up; map to px, y down.
@@ -4943,6 +5138,12 @@ fn holds_list(node: &ViewNode) -> bool {
         || node.children.iter().any(|c| c.visibility != 8 && holds_list(c))
 }
 
+/// Nombre de la clase; en el Mini, las subclases de EditText se pintan como él.
+fn kind_name(node: &ViewNode) -> &str {
+    let name = node.simple_name();
+    if mini() && name.ends_with("EditText") { "EditText" } else { name }
+}
+
 /// Intrinsic (wrap-content) size of a node given available space.
 pub(crate) fn measure(node: &ViewNode, avail_w: i32, avail_h: i32) -> (i32, i32) {
     measure_as(node, node.layout_width, node.layout_height, avail_w, avail_h)
@@ -4953,7 +5154,7 @@ fn measure_as(node: &ViewNode, layout_width: i32, layout_height: i32, avail_w: i
     if let Some(m) = node.java_measured {
         return m;
     }
-    let _family = FamilyScope::new(node.family);
+    let _family = FamilyScope::scaled(node.family, node.text_scale_x);
     let pad_w = node.padding[0] + node.padding[2];
     let pad_h = node.padding[1] + node.padding[3];
     let inner_w = (avail_w - pad_w).max(0);
@@ -4962,7 +5163,7 @@ fn measure_as(node: &ViewNode, layout_width: i32, layout_height: i32, avail_w: i
                 if layout_height >= 0 { layout_height } else { m.1.max(node.min_height) });
     } else if node.widget.is_some() {
         "TextView"
-    } else if node.linear_layout && node.simple_name() != "TableRow" {
+    } else if node.linear_layout && kind_name(node) != "TableRow" {
         "LinearLayout"
     } else {
         match node.widget_base {
@@ -4981,14 +5182,14 @@ fn measure_as(node: &ViewNode, layout_width: i32, layout_height: i32, avail_w: i
                 if node.max_lines > 0 { lines.truncate(node.max_lines as usize); }
                 (lines.len(), lines.iter().map(|l| runs_width(node, &chars, l.0, l.1).ceil() as i32).max().unwrap_or(0))
             } else {
-                let mut lines = if modern() && node.single_line { vec![text.to_string()] }
+                let mut lines = if exact() && node.single_line { vec![text.to_string()] }
                     else { wrap_text(text, inner_w.max(1), sp(node.text_size_sp), node.bold) };
-                if modern() && node.max_lines > 0 { lines.truncate(node.max_lines as usize); }
+                if exact() && node.max_lines > 0 { lines.truncate(node.max_lines as usize); }
                 (lines.len(), lines.iter().map(|l| measure_text(l, sp(node.text_size_sp), node.bold)).max().unwrap_or(0))
             };
             let (pt, pb) = font_padding(sp(node.text_size_sp));
             let th = count as i32 * line_height(sp(node.text_size_sp)) + pt + pb;
-            let min_h = if name == "TextView" { 0 } else { dp(40.0) };
+            let min_h = if matches!(name, "TextView" | "DialogTitle") { 0 } else { dp(40.0) };
             // Compound drawables are part of the intrinsic size
             // (ES bottom toolbar: icon-only buttons, empty text,
             // measured 0 wide and invisible without this).
@@ -5002,7 +5203,7 @@ fn measure_as(node: &ViewNode, layout_width: i32, layout_height: i32, avail_w: i
             let top_bottom_w = [1usize, 3].iter()
                 .filter_map(|&i| cd[i].as_ref().map(|img| img.width as i32))
                 .max().unwrap_or(0);
-            let text_h = if node.text.is_empty() && node.hint.is_empty() && !modern() { 0 } else { th };
+            let text_h = if node.text.is_empty() && node.hint.is_empty() && !exact() { 0 } else { th };
             ((tw + side_w).max(top_bottom_w) + pad_w,
              (text_h + top_bottom_h + pad_h).max(min_h))
         }
@@ -5013,6 +5214,13 @@ fn measure_as(node: &ViewNode, layout_width: i32, layout_height: i32, avail_w: i
             // TextView.setMinEms/setEms: ems * line height.
             if let Some(ems) = rule_value(node, "ems").or_else(|| rule_value(node, "minEms")) {
                 tw = tw.max(ems * line_height(sp(node.text_size_sp)));
+            }
+            if mini() && !node.single_line {
+                let (inner, size) = (avail_w - pad_w, sp(node.text_size_sp));
+                let n: usize = text.split('\n').map(|l| wrap_text(l, inner.max(1), size, node.bold).len()).sum();
+                // Sin fondo propio lleva el del sistema, con su margen interior.
+                let least = if node.background.is_none() && node.background_image.is_none() && node.background_states.is_empty() { dp(40.0) } else { 0 };
+                return (tw + pad_w, (n as i32 * (line_height(size) + node.line_extra()) + pad_h).max(least));
             }
             (tw + pad_w, (line_height(sp(node.text_size_sp)) + pad_h).max(dp(44.0)))
         }
@@ -6126,6 +6334,34 @@ fn image_fit_scale(img: &GuiImage, w: i32, h: i32) -> f32 {
 /// ImageView.ScaleType = android:scaleType values): MATRIX 0,
 /// FIT_XY 1, FIT_START 2, FIT_CENTER 3, FIT_END 4, CENTER 5,
 /// CENTER_CROP 6, CENTER_INSIDE 7.
+/// Una imagen opaca que cambia en cada fotograma (cámara, vídeo), a otro
+/// tamaño: mezcla de cuatro vecinos en enteros, entre los núcleos.
+fn stretch_live(fb: &mut Framebuffer, clip: (i32, i32, i32, i32), img: &GuiImage, (x, y, w, h): (i32, i32, i32, i32)) {
+    let (x0, y0) = (clip.0.max(x).max(0), clip.1.max(y).max(0));
+    let (x1, y1) = ((clip.0 + clip.2).min(x + w).min(fb.width as i32), (clip.1 + clip.3).min(y + h).min(fb.height as i32));
+    if x0 >= x1 || y0 >= y1 { return; }
+    // Vecino y cuánto pesa el siguiente, de 0 a 256, con los centros alineados.
+    let split = |i: i32, to: i32, from: usize| {
+        let at = ((i as i64 * 2 + 1) * from as i64 * 128 / to as i64 - 128).clamp(0, (from as i64 - 1) * 256);
+        let k = (at >> 8) as usize;
+        (k, (k + 1).min(from - 1), (at & 255) as u32)
+    };
+    let columns: Vec<_> = (x0..x1).map(|i| split(i - x, w, img.width)).collect();
+    let mix = |a: u32, b: u32, t: u32| {
+        let rb = ((a & 0x00ff_00ff) * (256 - t) + (b & 0x00ff_00ff) * t) >> 8 & 0x00ff_00ff;
+        let g = ((a & 0xff00) * (256 - t) + (b & 0xff00) * t) >> 8 & 0xff00;
+        0xff00_0000 | rb | g
+    };
+    let wide = fb.width;
+    in_bands(&mut fb.pixels[y0 as usize * wide..y1 as usize * wide], wide, |first, rows| {
+        for (n, row) in rows.chunks_mut(wide).enumerate() {
+            let (r0, r1, t) = split(y0 + (first + n) as i32 - y, h, img.height);
+            let (top, low) = (&img.pixels[r0 * img.width..][..img.width], &img.pixels[r1 * img.width..][..img.width]);
+            for (d, &(a, b, s)) in row[x0 as usize..x1 as usize].iter_mut().zip(&columns) { *d = mix(mix(top[a], top[b], s), mix(low[a], low[b], s), t); }
+        }
+    });
+}
+
 fn draw_image_scale_type(fb: &mut Framebuffer, clip: (i32, i32, i32, i32), img: &GuiImage, x: i32, y: i32, w: i32, h: i32, scale_type: i32) {
     if w <= 0 || h <= 0 || clip.2 <= 0 || clip.3 <= 0 {
         return;
@@ -6497,10 +6733,10 @@ fn draw_node_body(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i
     let name = if node.widget.is_some() { "TextView" } else { match node.widget_base {
         1 => "TextView",
         2 => "Button",
-        _ => node.simple_name(),
+        _ => kind_name(node),
     } };
     let name = if node.widget.as_ref().is_some_and(|w| w.kind == crate::material::Kind::ImageButton) { "ImageButton" } else { name };
-    let _family = FamilyScope::new(node.family);
+    let _family = FamilyScope::scaled(node.family, node.text_scale_x);
     if modern() && node.elevation > 0.5 {
         if let Some([l, t, r, b]) = node.outline {
             crate::material::shadow(fb, clip, ((x + l) as f32, (y + t) as f32, (x + r) as f32, (y + b) as f32), node.outline_radius, node.elevation);
@@ -6541,7 +6777,12 @@ fn draw_node_body(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i
     if let Some(l) = &node.live { fb.camera(l.frame, l.matrix, (x, y, w, h), inner_clip); }
     if let Some(img) = &node.surface_image {
         // SurfaceView/GLSurfaceView posted software frame.
-        draw_image(fb, clip, img, x, y, w, h, true);
+        if img.pixels.is_empty() && img.width > 0 { crate::record::put_gl(fb, node.handle, clip, x, y); } else
+        if img.shape.is_none() && !img.nine_patch && w > 0 && h > 0 && img.width > 1 && img.height > 1 {
+            if fb.recorded() { fb.rec_live(img, clip, (x, y, w, h)); }
+            else if (img.width, img.height) != (w as usize, h as usize) && img.pixels.iter().step_by(61).all(|p| p >> 24 == 0xff) { stretch_live(fb, clip, img, (x, y, w, h)); }
+            else { draw_image(fb, clip, img, x, y, w, h, true); }
+        } else { draw_image(fb, clip, img, x, y, w, h, true); }
     }
     match name {
         "TextView" | "Button" | "CheckBox" | "RadioButton" | "ToggleButton" | "BubbleTextView" => {
@@ -6618,7 +6859,7 @@ fn draw_node_body(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i
             } else if node.text_gravity() & 0x70 == 0x50 {
                 ty = y + h - node.padding[3] - total_h;
             } else if node.text_gravity() & 0x70 == 0x10 || (name != "TextView" && name != "CheckBox" && name != "RadioButton") {
-                ty = if modern() { y + node.padding[1] + ((h - node.padding[1] - node.padding[3] - total_h) / 2).max(0) }
+                ty = if exact() { y + node.padding[1] + ((h - node.padding[1] - node.padding[3] - total_h) / 2).max(0) }
                     else { y + ((h - total_h) / 2).max(0) };
             }
             ty += pt;
@@ -6634,7 +6875,7 @@ fn draw_node_body(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i
                 if name == "CheckBox" || name == "RadioButton" {
                     tx = x + dp(30.0);
                 } else if node.text_gravity() & 0x07 == 0x01 || (name != "TextView" && node.text_gravity() == 0) {
-                    tx = x + compound_left_w + if modern() { node.padding[0] } else { 0 } + ((avail_w - tw) / 2).max(0);
+                    tx = x + compound_left_w + if modern() || mini() { node.padding[0] } else { 0 } + ((avail_w - tw) / 2).max(0);
                 } else if node.text_gravity() & 0x07 == 0x05 && (!modern() || node.text_gravity() & 0x07 != 0x07) {
                     tx = x + w - node.padding[2] - compound_right_w - tw;
                 }
@@ -6710,6 +6951,36 @@ fn draw_node_body(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i
             let hand_color = if node.src_image.is_some() { 0xffff_ffff } else { 0xff22_2222 };
             hand(fb, 0, (hour as f32 + minute as f32 / 60.0) * std::f32::consts::TAU / 12.0, r * 2 / 3, hand_color);
             hand(fb, 1, minute as f32 * std::f32::consts::TAU / 60.0, r - 4, hand_color);
+        }
+        "EditText" | "AutoCompleteTextView" if mini() => {
+            // El campo de Android 2.2: varias líneas, y el cursor tras el texto.
+            let size = sp(node.text_size_sp);
+            let (tall, step) = (line_height(size), line_height(size) + node.line_extra());
+            let hint = node.text.is_empty();
+            let shown = node.shown_text();
+            let room = w - node.padding[0] - node.padding[2];
+            let lines: Vec<String> = if node.single_line { vec![shown.to_string()] } else { shown.split('\n').flat_map(|l| wrap_text(l, room.max(1), size, node.bold)).collect() };
+            let color = if hint { COLOR_HINT } else { node.text_color.unwrap_or(COLOR_EDIT_TEXT) };
+            let total = step * lines.len() as i32;
+            let mut ty = match node.text_gravity() & 0x70 {
+                0x30 => y + node.padding[1],
+                0x50 => y + h - node.padding[3] - total,
+                _ => y + ((h - total) / 2).max(node.padding[1].min((h - tall).max(0) / 2)),
+            };
+            for (i, line) in lines.iter().enumerate() {
+                let tw = measure_text(line, size, node.bold);
+                let tx = match node.text_gravity() & 7 {
+                    5 => x + w - node.padding[2] - tw,
+                    1 => x + node.padding[0] + ((room - tw) / 2).max(0),
+                    // Una sola línea más ancha que el campo enseña el final.
+                    _ => x + node.padding[0] - if node.single_line && node.focused && !hint { (tw - room + dp(2.0)).max(0) } else { 0 },
+                };
+                draw_text(fb, (inner_clip.0.max(x + node.padding[0]), inner_clip.1, inner_clip.2.min(room), inner_clip.3), tx, ty, line, size, node.bold, color);
+                if node.focused && i + 1 == lines.len() {
+                    fill_clipped(fb, clip, tx + if hint { 0 } else { tw }, ty, dp(1.0).max(1), tall, color | 0xff00_0000);
+                }
+                ty += step;
+            }
         }
         "EditText" | "AutoCompleteTextView" => {
             if node.background.is_none() {
@@ -7021,20 +7292,20 @@ fn status_icon(name: &str) -> Option<GuiImage> {
     })
 }
 
-/// Froyo battery icon for a percent: the closest bundled level at
-/// or below it (75% -> stat_sys_battery_60), charge animation frame
+/// Froyo battery icon for a percent, or the charge animation frame
 /// while charging.
-fn battery_icon_name(state: &StatusBarState, charge_frame: usize) -> String {
+pub(crate) fn battery_icon_name(state: &StatusBarState, charge_frame: usize) -> String {
     if state.battery_unknown {
         return "stat_sys_battery_unknown".to_string();
     }
+    // Los límites de stat_sys_battery.xml: cada icono vale para lo que tiene
+    // alrededor, no solo de su número para arriba (99 % es el lleno).
+    let step = [19u8, 34, 49, 64, 79].iter().filter(|l| state.battery_percent > **l).count();
     if state.charging {
-        return format!("stat_sys_battery_charge_anim{}", charge_frame % 6);
+        // La animación sube desde lo que ya hay.
+        return format!("stat_sys_battery_charge_anim{}", step + charge_frame % (6 - step));
     }
-    let level = [100u8, 80, 60, 40, 20, 10, 0]
-        .into_iter()
-        .find(|l| state.battery_percent >= *l)
-        .unwrap_or(0);
+    let level = if state.battery_percent <= 4 { 0 } else { [10, 20, 40, 60, 80, 100][step] };
     format!("stat_sys_battery_{level}")
 }
 
@@ -7174,6 +7445,7 @@ fn draw_nav_bar_android2(fb: &mut Framebuffer, pressed: Option<NavButton>) {
 /// left with the latest ticker text, like the original ticker.
 /// Status bar: the Android 17 SystemUI one, replacing Android 2.0's.
 fn draw_status_bar(fb: &mut Framebuffer, width: i32, notifications: &[NotificationItem], state: &StatusBarState) {
+    if mini() { return mini::draw_bar(fb, width, notifications, state); }
     draw_status_bar_17(fb, width, notifications, state)
 }
 
@@ -7418,6 +7690,50 @@ pub(crate) fn wallpaper_top(fb: &mut Framebuffer, rows: usize) {
     if let Some(wall) = wallpaper(fb.width, fb.height) { fb.pixels[..n].copy_from_slice(&wall.pixels[..n]); }
 }
 
+/// Lo que hay debajo de una vista que ocupa toda la pantalla.
+#[derive(Clone)]
+pub(crate) enum Paper { Wall(std::sync::Arc<GuiImage>), Color(u32) }
+
+/// Si `handle` es lo primero que se pinta y va de lado a lado hasta abajo, lo
+/// que tiene debajo: entonces puede dibujar directamente sobre la pantalla.
+pub(crate) fn paper_under(root: &ViewNode, handle: u32, (w, top, h): (i32, i32, i32), title: &str, status_bar: bool) -> Option<Paper> {
+    fn find(n: &ViewNode, handle: u32, area: (i32, i32, i32), color: &mut Option<u32>) -> bool {
+        let still = n.visibility == 0 && n.turn.is_none() && n.anim_alpha >= 0.999 && n.anim_dx == 0.0 && n.anim_dy == 0.0
+            && n.anim_sx == 1.0 && n.anim_sy == 1.0 && n.anim_rotate_deg == 0.0 && (n.scroll_x, n.scroll_y) == (0, 0);
+        let name = n.simple_name();
+        let bare = n.background_image.is_none() && n.background_states.is_empty() && n.src_image.is_none() && n.surface_image.is_none()
+            && n.live.is_none() && n.text.is_empty() && n.hint.is_empty() && n.widget.is_none() && n.tabs.is_empty() && n.clip_outline.is_none()
+            && n.elevation <= 0.5 && !n.view_animator && n.compound_drawables.iter().all(Option::is_none)
+            && !["ListView", "GridView", "Drawer", "Clock", "Progress", "Seek", "Rating", "Tab"].iter().any(|k| name.contains(k));
+        if !still || !bare { return false; }
+        let whole = n.bounds == (0, area.1, area.0, area.2);
+        match n.background {
+            Some(c) if c >> 24 == 0xff && whole => *color = Some(c),
+            Some(c) if c >> 24 != 0 => return false,
+            _ => {}
+        }
+        if n.handle == handle { return whole; }
+        n.children.iter().find(|c| c.visibility == 0).is_some_and(|c| find(c, handle, area, color))
+    }
+    if system_insets(title, status_bar) != (top, 0) { return None; }
+    let mut color = None;
+    if !find(root, handle, (w, top, h), &mut color) { return None; }
+    if let Some(c) = color { return Some(Paper::Color(c)); }
+    let wall = if title.is_empty() && status_bar { wallpaper(w as usize, (top + h) as usize) } else { None };
+    Some(wall.map_or(Paper::Color(COLOR_WINDOW_BG), Paper::Wall))
+}
+
+/// Lo que va encima de `handle`, ya pintada en la pantalla: sus hijos y lo que
+/// viene detrás de ella en el árbol.
+fn draw_over(fb: &mut Framebuffer, node: &ViewNode, handle: u32, clip: (i32, i32, i32, i32)) -> bool {
+    let found = node.handle == handle;
+    let mut seen = found;
+    for c in &node.children {
+        if seen { draw_node_off(fb, c, clip, (0, 0)); } else if c.visibility == 0 { seen = draw_over(fb, c, handle, clip); }
+    }
+    seen
+}
+
 /// Lo que hay debajo de las vistas cuando se dibujan por franjas.
 enum Back { Ready, Image(std::sync::Arc<GuiImage>), Covered }
 
@@ -7449,6 +7765,7 @@ pub(crate) fn wallpaper_frame(width: usize, height: usize, out: &mut Vec<u32>) -
         }
         static SOURCE: std::sync::OnceLock<Option<GuiImage>> = std::sync::OnceLock::new();
         let source = SOURCE.get_or_init(|| {
+            if let Some(own) = mini::wallpaper_art() { return Some((*own).clone()); }
             let img = crate::png::decode_png(include_bytes!("../assets/wallpaper/default_wallpaper.png")).ok()?;
             Some(GuiImage { width: img.width, height: img.height, pixels: img.pixels, nine_patch: false, shape: None })
         });
@@ -7542,7 +7859,7 @@ pub fn render_system_full(
     let mut canvases = std::collections::HashMap::new();
     let mut fb = draw_system(
         root, width, height, title, toast, status_bar, notifications,
-        if shade_open { 1.0 } else { 0.0 }, state, &mut canvases, Vec::new(),
+        if shade_open { 1.0 } else { 0.0 }, state, &mut canvases, Vec::new(), None,
     );
     if nav_bar { draw_nav_bar(&mut fb, None); }
     fb
@@ -7581,26 +7898,27 @@ fn draw_tree(fb: &mut Framebuffer, root: &ViewNode, (top, height): (i32, i32), c
             one.pixels
         };
         let density = DENSITY.get();
-        let band = (height as usize).div_ceil(parts);
+        // Con dos franjas, la que acaba antes espera a la otra; con el doble,
+        // el núcleo libre coge la siguiente.
+        let band = (height as usize).div_ceil(parts * 2);
         let area = &mut fb.pixels[top as usize * width..(top + height) as usize * width];
         let bands: Vec<_> = area.chunks_mut(band * width).map(std::sync::Mutex::new).collect();
         crate::pool::run(bands.len(), &|n| {
-            thread_local! { static ROWS: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) }; }
             let before = DENSITY.replace(density);
             OWN_CANVAS.set(shared.clone());
             let mut rows = bands[n].lock().unwrap();
-            let mut pixels = ROWS.take();
-            match &back {
-                Back::Ready => { pixels.clear(); pixels.extend_from_slice(&rows); }
-                Back::Image(img) => { pixels.clear(); pixels.extend_from_slice(&img.pixels[(top as usize + n * band) * width..][..rows.len()]); }
-                Back::Covered => pixels.resize(rows.len(), 0),
-            }
-            let mut part = Framebuffer { width, height: rows.len() / width, pixels, rec: None };
+            let size = rows.len();
+            if let Back::Image(img) = &back { rows.copy_from_slice(&img.pixels[(top as usize + n * band) * width..][..size]); }
+            // La franja se pinta en su sitio de la pantalla, sin copiarla. El
+            // vector es prestado: nunca se suelta ni cambia de tamaño.
+            let (at, len) = (rows.as_mut_ptr(), rows.len());
+            // SAFETY: `rows` es de este trozo y vive hasta el final; ManuallyDrop
+            // evita que se libere memoria que no es del vector.
+            let mut part = std::mem::ManuallyDrop::new(Framebuffer { width, height: len / width, pixels: unsafe { Vec::from_raw_parts(at, len, len) }, rec: None });
             let _family = FamilyScope::new(0);
             let clip = (0, 0, width as i32, part.height as i32);
             draw_node_off(&mut part, root, clip, (0, -(top + (n * band) as i32)));
-            rows.copy_from_slice(&part.pixels);
-            ROWS.set(part.pixels);
+            assert!(part.pixels.as_ptr() == at.cast_const() && part.pixels.len() == len, "la franja ha cambiado de sitio");
             OWN_CANVAS.take();
             DENSITY.set(before);
         });
@@ -7626,7 +7944,8 @@ pub(crate) fn layout_system(root: &mut ViewNode, width: usize, height: usize, ti
 }
 
 /// Dibuja un árbol ya colocado. `canvases` lleva lo que pintó cada vista
-/// propia; `pixels` es un búfer que se reaprovecha.
+/// propia; `pixels` es un búfer que se reaprovecha o, con `drawn`, la pantalla
+/// en la que esa vista ya ha dibujado.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_system(
     root: &ViewNode,
@@ -7640,6 +7959,7 @@ pub(crate) fn draw_system(
     state: &StatusBarState,
     canvases: &mut std::collections::HashMap<u32, GuiImage>,
     mut pixels: Vec<u32>,
+    drawn: Option<u32>,
 ) -> Framebuffer {
     // HOME starts from the owned copy of the cached Froyo wallpaper
     // (framework-res Android 2.2, see assets/wallpaper/NOTICE).
@@ -7650,6 +7970,8 @@ pub(crate) fn draw_system(
     if crate::record::recording() {
         // Nada que rellenar: se anota más abajo.
         pixels.clear();
+    } else if drawn.is_some() {
+        // Ya está todo lo de debajo.
     } else {
         let (status_h, title_h) = system_insets(title, status_bar);
         let top = status_h + title_h;
@@ -7695,9 +8017,18 @@ pub(crate) fn draw_system(
         );
     }
     crate::shade_glass::mark("árbol fondo", &mut t);
-    draw_tree(&mut fb, root, (top, height as i32 - top), canvases, crate::pool::cores(), back);
+    if let Some(handle) = drawn {
+        let shared: Canvases = std::sync::Arc::new(std::mem::take(canvases));
+        OWN_CANVAS.set(shared.clone());
+        draw_over(&mut fb, root, handle, (0, top, width as i32, height as i32 - top));
+        OWN_CANVAS.take();
+        *canvases = std::sync::Arc::into_inner(shared).unwrap_or_default();
+    } else {
+        draw_tree(&mut fb, root, (top, height as i32 - top), canvases, crate::pool::cores(), back);
+    }
     crate::shade_glass::mark("árbol vistas", &mut t);
-    if let Some(text) = toast { draw_toast(&mut fb, text); }
+    // En el Mini el aviso va por encima de la cortina.
+    if let Some(text) = toast.filter(|_| !status_bar || !mini::mini()) { draw_toast(&mut fb, text); }
     if status_bar {
         // La cortina sigue al dedo: se revela hasta donde llega el
         // arrastre (fracción de la pantalla), no de golpe. Abierta del
@@ -7709,7 +8040,11 @@ pub(crate) fn draw_system(
         // luego una franja plana con corte sobre el panel. La
         // barra se dibuja en modo liquid dentro del contenido de
         // la cortina, una sola pieza. Cerrada, aspecto normal.
-        if reveal == 0 || fb.recorded() {
+        if mini() {
+            if reveal > 0 { mini::draw_shade(&mut fb, reveal, notifications, state); }
+            if let Some(text) = toast { mini::draw_toast(&mut fb, text); }
+            draw_status_bar(&mut fb, width as i32, notifications, state);
+        } else if reveal == 0 || fb.recorded() {
             draw_status_bar(&mut fb, width as i32, notifications, state);
         } else if !title.is_empty() {
             // En una app, detrás del cristal va el color de su barra: sin
@@ -7717,7 +8052,9 @@ pub(crate) fn draw_system(
             let (bg, _) = systemui17::content_tone(&mut fb, status_h);
             fb.fill_rect(0, 0, width as i32, status_h, bg);
         }
-        if reveal > 0 && fb.recorded() {
+        if mini() {
+            // Ya está pintada.
+        } else if reveal > 0 && fb.recorded() {
             // Grabación de órdenes: sin píxeles que componer, panel
             // opaco como antes (el cristal no se finge).
             if reveal >= shade_h {
@@ -7820,6 +8157,7 @@ pub(crate) fn draw_shade_glass(glass: &mut crate::shade_glass::ShadeGlass, mut p
 
 /// El aviso de abajo como en Android 17: una píldora con los colores del tema.
 fn draw_toast(fb: &mut Framebuffer, text: &str) {
+    if mini::mini() { return mini::draw_toast(fb, text); }
     let (width, size) = (fb.width as i32, sp(14.0));
     let (back, edge, ink) = if crate::material::dark() { (0xff2b_2f34, 0xff43_484e, 0xffe3_e6ea) } else { (0xfff7_f9fd, 0xffcf_d5de, 0xff1a_1c1e) };
     let lines = wrap_text(text, width - dp(80.0), size, false);
@@ -8095,7 +8433,7 @@ pub fn draw_overlays_inset(
 ) {
     let width = fb.width as i32;
     let height = fb.height as i32 - bottom_inset.max(0);
-    if keyboard {
+    if keyboard && !(mini() && mini_keys::draw(fb, KEY_PAGE.load(std::sync::atomic::Ordering::Relaxed), width, height)) {
         let top = height - keyboard_h();
         // Hasta el borde: debajo de las teclas va la línea de gestos.
         fb.fill_rect(0, top, width, fb.height as i32 - top, 0xff1c_1c1c);
@@ -8105,8 +8443,13 @@ pub fn draw_overlays_inset(
             border(fb, x + dp(2.0), y + dp(3.0), kw - dp(4.0), kh - dp(6.0), 0xff11_1111);
             let size = sp(if plain { 16.0 } else { 13.0 });
             let tw = measure_text(&label, size, !plain);
-            draw_text(fb, (x, y, kw, kh), x + (kw - tw) / 2, y + dp(if plain { 7.0 } else { 9.0 }), &label, size, !plain, 0xffff_ffff);
+            draw_text(fb, (x, y, kw, kh), x + (kw - tw) / 2, y + (kh - line_height(size)) / 2, &label, size, !plain, 0xffff_ffff);
         }
+    }
+    if mini() {
+        if let Some(m) = menu { mini::draw_menu(fb, m, width, height); }
+        if let Some(d) = dialog { mini::draw_dialog(fb, d, width, height); }
+        return;
     }
     if let Some(m) = menu {
         let mh = menu_height(m);
@@ -8238,6 +8581,22 @@ mod composite_tests {
             let ao = sa + da * (1.0 - sa);
             let c = |s: f32, d: f32| (s * sa + d * da * (1.0 - sa)) / ao;
             assert_eq!(porter_duff_composite(src, dst, PorterDuffMode::SrcOver), argb_from(ao, c(sr, dr), c(sg, dg), c(sb, db)));
+        }
+        // La cuenta en enteros, con toda clase de transparencias: como mucho un nivel de diferencia.
+        let mut seed = 12345u32;
+        for _ in 0..200_000 {
+            let mut next = || { seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223); seed ^ seed >> 15 };
+            let (src, dst) = (next(), next());
+            if src >> 24 == 0 || dst >> 24 == 0 { continue; }
+            let ([sa, sr, sg, sb], [da, dr, dg, db]) = (argb_parts(src), argb_parts(dst));
+            let ao = sa + da * (1.0 - sa);
+            let c = |s: f32, d: f32| (s * sa + d * da * (1.0 - sa)) / ao;
+            let (got, want) = (porter_duff_composite(src, dst, PorterDuffMode::SrcOver), argb_from(ao, c(sr, dr), c(sg, dg), c(sb, db)));
+            assert!([24, 16, 8, 0].iter().all(|k| (got >> k & 255).abs_diff(want >> k & 255) <= 1), "{src:x} sobre {dst:x}: {got:x}, {want:x}");
+            let (mut row, mut each) = ([dst; 40], [dst; 40]);
+            src_over_row(&mut row, &[src; 40]);
+            each.iter_mut().for_each(|d| *d = src_over(src, *d));
+            assert_eq!(row, each);
         }
     }
 }
@@ -8470,6 +8829,23 @@ mod fast_raster_tests {
     }
 
     /// La mezcla de cuatro vecinos, con la fórmula de siempre.
+    #[test]
+    fn a_full_screen_view_knows_what_is_under_it() {
+        set_density(1.0);
+        let mut view = ViewNode::new("Lapp/Home;");
+        (view.handle, view.bounds) = (7, (0, 0, 40, 60));
+        let mut root = ViewNode::new("Landroid/widget/FrameLayout;");
+        (root.handle, root.bounds, root.background) = (1, (0, 0, 40, 60), Some(0xff10_2030));
+        root.children.push(view);
+        let under = |r: &ViewNode| paper_under(r, 7, (40, 0, 60), "\u{0}", false);
+        assert!(matches!(under(&root), Some(Paper::Color(0xff10_2030))));
+        root.children[0].turn = Some(Turn { alpha: 1.0, dx: 5.0, dy: 0.0, sx: 1.0, sy: 1.0, degrees: 0.0, px: 0.0, py: 0.0 });
+        assert!(under(&root).is_none(), "una vista movida necesita su lienzo");
+        root.children[0].turn = None;
+        root.children[0].bounds.3 = 50;
+        assert!(under(&root).is_none(), "no llega hasta abajo");
+    }
+
     #[test]
     fn bilinear_matches_the_plain_formula() {
         let mut d = Dice(3);

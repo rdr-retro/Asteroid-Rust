@@ -114,10 +114,17 @@ impl Vm {
     /// siempre, como en el cargador padre de Android.
     pub(crate) fn isolate_dexes(&self, dexes: &[DexFile], group: usize) {
         let (classes, groups) = (&self.classes, &self.dex_groups);
-        let other = |id: usize| groups.get(id).copied().unwrap_or(id) != group;
+        let other = |id: usize| { let g = groups.get(id).copied().unwrap_or(id); g != group && g != SYSTEM_GROUP };
+        // Las bibliotecas de Google del Galaxy Mini son de 2010: una app que
+        // traiga las suyas se queda con ellas.
+        let brought: std::collections::HashSet<String> = if self.mini() && group != SYSTEM_GROUP {
+            crate::each_dex(dexes, |_, dex| (0..dex.classes.len()).filter_map(|n| dex.peek_class_name(n)).filter(|c| c.starts_with("Lcom/google/")).collect::<Vec<_>>())
+                .into_iter().flatten().collect()
+        } else { Default::default() };
+        let old = |t: &str| brought.contains(t) && classes.dex_id(t).is_some_and(|id| groups.get(id) == Some(&SYSTEM_GROUP));
         let mut names: HashMap<String, String> = crate::each_dex(dexes, |_, dex| {
             (0..dex.types.len()).filter_map(|n| dex.peek_type(n))
-                .filter(|t| t.starts_with('L') && classes.dex_id(t).is_some_and(other))
+                .filter(|t| t.starts_with('L') && (classes.dex_id(t).is_some_and(other) || old(t)))
                 .map(|t| { let own = tagged(&t, group); (t, own) })
                 .collect::<Vec<_>>()
         }).into_iter().flatten().collect();
@@ -318,6 +325,9 @@ pub(crate) fn tagged(desc: &str, group: usize) -> String {
 
 /// ¿Es del sistema? Las bibliotecas `android.support` y `android.arch` se
 /// llaman como él, pero las trae cada app con su propio código.
+/// Grupo de los DEX del propio sistema: los ven todas las apps.
+pub(crate) const SYSTEM_GROUP: usize = usize::MAX;
+
 pub(crate) fn system_class(desc: &str) -> bool {
     desc.starts_with("Landroid/") && !desc.starts_with("Landroid/support/") && !desc.starts_with("Landroid/arch/")
 }

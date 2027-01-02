@@ -12,6 +12,7 @@ manifiesto y su `build.sh`.
 | `wifi` | Pantalla de Wi-Fi | `es.raul.asteroid.wifi` | `crates/apk/assets/wifi.apk` |
 | `instalar` | Instalar apps: se busca un APK por las carpetas y se instala | `es.raul.asteroid.instalar` | `crates/apk/assets/instalar.apk` |
 | `camara` | Cámara: píldora de captura y círculo rojo para grabar | `es.raul.asteroid.camara` | `crates/apk/assets/camara.apk` |
+| `teclado` | Teclado en pantalla; sin actividad, lo coloca el sistema | `es.raul.asteroid.teclado` | `crates/apk/assets/teclado.apk` |
 | `cubo` | Cubo 3D de prueba, en C (NDK, solo arm64-v8a) | `es.raul.asteroid.cubo` | `crates/apk/assets/cubo.apk` |
 
 Para recompilar una hacen falta el SDK de Android (plataforma 37) y un JDK:
@@ -19,7 +20,7 @@ Para recompilar una hacen falta el SDK de Android (plataforma 37) y un JDK:
     asteroid-apps/bloqueo/build.sh
 
 Sin argumentos sustituye el APK de la tabla; con una ruta, lo deja allí.
-El del bloqueo va dentro del ejecutable, así que después hay que recompilar
+Los del bloqueo y el teclado van dentro del ejecutable, así que después hay que recompilar
 `apk-run`. El del launcher se lee como fichero.
 
 `iconos` no es una app: son los iconos de las apps del sistema. `iconos/genera.py` les quita el fondo y los deja en

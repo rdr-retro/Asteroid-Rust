@@ -113,6 +113,38 @@ pub(crate) fn own_icon(apk: &Apk, density: f32) -> Option<asteroid_vm::gui::GuiI
     Some(asteroid_vm::gui::GuiImage { width: img.width, height: img.height, pixels: img.pixels, nine_patch: false, shape: None }.resized(side, side))
 }
 
+/// Bibliotecas del Galaxy Mini (`marco/*.dex`) y sus recursos: el motor las
+/// usa para las clases y métodos que no trae él.
+pub fn load_mini_system(vm: &mut Vm, dir: &Path) {
+    crate::layout::set_mini_system(dir);
+    let mut dexes = Vec::new();
+    for name in ["framework", "twframework", "ext", "sec_feature", "seccamera", "com.google.android.maps", "com.samsung.android.sec_platform_library", "android.policy", "core"] {
+        let Ok(bytes) = std::fs::read(dir.join(format!("{name}.dex"))) else { continue };
+        match asteroid_dex::DexFile::open(std::sync::Arc::new(bytes)) {
+            Ok(d) => dexes.push(d),
+            Err(e) => eprintln!("{name}.dex: {e:?}"),
+        }
+    }
+    vm.screen_changed = Some(crate::res::set_screen_dp);
+    vm.mini_before_system();
+    vm.load_system_dexes(dexes);
+    vm.mini_after_system();
+}
+
+/// Nombre e icono propios de cada entrada del lanzador: una app puede tener
+/// varias (Maps, Latitude, Places...).
+pub fn register_faces(vm: &mut Vm, apk: &Apk) {
+    let density = vm.density();
+    for a in &apk.manifest.activities {
+        let label = a.label.clone().and_then(|l| match l.strip_prefix("@0x").and_then(|h| u32::from_str_radix(h, 16).ok()) {
+            Some(id) => apk.resolve_string(id),
+            None => Some(l),
+        });
+        let icon = a.icon.filter(|_| a.is_launcher).and_then(|id| ApkResources::from_apk(apk).launcher_icon(id, density));
+        if label.is_some() || icon.is_some() { vm.set_activity_face(apk.manifest.id(), &apk.manifest.qualified(a), label, icon); }
+    }
+}
+
 /// Coloca la app en su espacio antes de registrarla (ver vm::spaces).
 pub fn enter_space(vm: &Vm, apk: &mut Apk, path: &Path) {
     let m = &apk.manifest;
@@ -193,6 +225,7 @@ pub fn register_meta(vm: &mut Vm, apk: &Apk) {
         }, r.service_state?)))
         .collect());
     for a in &m.activities {
+        if let Some(v) = a.config_changes { vm.set_activity_changes(m.id(), &format!("L{};", m.qualified(a).replace('.', "/")), v); }
         let Some(v) = a.orientation else { continue };
         vm.set_activity_orientation(m.id(), &format!("L{};", m.qualified(a).replace('.', "/")), v);
     }
@@ -244,6 +277,20 @@ pub fn register_lock_screen(vm: &mut Vm) {
             register_apk(vm, &apk);
         }
         Err(e) => eprintln!("pantalla de bloqueo: {e}"),
+    }
+}
+
+/// El teclado (asteroid-apps/teclado), también dentro del binario.
+static KEYBOARD_APK: &[u8] = include_bytes!("../assets/teclado.apk");
+
+/// Registra el teclado. No tiene pantalla: no sale en el cajón.
+pub fn register_keyboard(vm: &mut Vm) {
+    match Apk::open(KEYBOARD_APK) {
+        Ok(mut apk) => {
+            apk.manifest.application_label = Some("Teclado".into());
+            register_apk(vm, &apk);
+        }
+        Err(e) => eprintln!("teclado: {e}"),
     }
 }
 

@@ -13,6 +13,9 @@ const FIELDS: [&str; 9] = ["year", "month", "monthDay", "hour", "minute", "secon
 const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
+const MESES: [&str; 12] = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
+const DIAS: [&str; 7] = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"];
+
 /// Fecha y hora de pared. `month` va de 0 a 11 y `week_day` 0 es domingo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 struct Civil { year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64 }
@@ -43,8 +46,6 @@ pub(crate) fn best_pattern(skeleton: &str, spanish: bool) -> String {
 
 /// `DateFormat.format`: patrón de fecha en hora local.
 pub(crate) fn format_pattern(pattern: &str, ms: i64, spanish: bool) -> String {
-    const MESES: [&str; 12] = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
-    const DIAS: [&str; 7] = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"];
     let secs = ms.div_euclid(1000);
     let c = Civil::from_secs(secs + offset("", secs));
     let (months, days) = if spanish { (&MESES, &DIAS) } else { (&MONTHS, &DAYS) };
@@ -128,7 +129,8 @@ fn strftime(fmt: &str, c: &Civil, zone: &str) -> String {
     let mut out = String::new();
     let mut it = fmt.chars();
     let h12 = (c.hour + 11) % 12 + 1;
-    let (month, day) = (MONTHS[c.month as usize], DAYS[c.week_day() as usize]);
+    let (month, day) = if crate::gui::mini() { (MESES[c.month as usize], DIAS[c.week_day() as usize]) } else { (MONTHS[c.month as usize], DAYS[c.week_day() as usize]) };
+    let short = |s: &str| s.chars().take(3).collect::<String>();
     while let Some(ch) = it.next() {
         if ch != '%' { out.push(ch); continue; }
         let mut k = it.next().unwrap_or('%');
@@ -141,7 +143,7 @@ fn strftime(fmt: &str, c: &Civil, zone: &str) -> String {
             'm' => two(c.month + 1), 'd' => two(c.day), 'e' => format!("{:2}", c.day),
             'H' => two(c.hour), 'k' => format!("{:2}", c.hour), 'I' => two(h12), 'l' => format!("{h12:2}"),
             'M' => two(c.minute), 'S' => two(c.second), 'j' => format!("{:03}", c.year_day() + 1),
-            'B' => month.into(), 'b' | 'h' => month[..3].into(), 'A' => day.into(), 'a' => day[..3].into(),
+            'B' => month.into(), 'b' | 'h' => short(month), 'A' => day.into(), 'a' => short(day),
             'p' => if c.hour < 12 { "AM" } else { "PM" }.into(), 'P' => if c.hour < 12 { "am" } else { "pm" }.into(),
             'w' => c.week_day().to_string(), 'u' => ((c.week_day() + 6) % 7 + 1).to_string(), 'V' => two(c.week_number()),
             'F' => format!("{}-{:02}-{:02}", c.year, c.month + 1, c.day), 'D' => format!("{:02}/{:02}/{:02}", c.month + 1, c.day, c.year % 100),
@@ -180,6 +182,36 @@ fn date_range(a: Civil, b: Civil, flags: i32, this_year: i64) -> String {
     let time_text = |c: &Civil| if has(0x80) { format!("{:02}:{:02}", c.hour, c.minute) } else {
         format!("{}:{:02} {}", (c.hour + 11) % 12 + 1, c.minute, if c.hour < 12 { "AM" } else { "PM" })
     };
+    let full = |c: &Civil| match (day_text(c), time) {
+        (d, false) => d,
+        (d, true) if d.is_empty() => time_text(c),
+        (d, true) => format!("{d}, {}", time_text(c)),
+    };
+    let same_day = (a.year, a.month, a.day) == (b.year, b.month, b.day);
+    if a == b || (!time && (same_day || day_text(&a) == day_text(&b))) { return full(&a); }
+    if same_day { return format!("{} – {}", full(&a), time_text(&b)); }
+    format!("{} – {}", full(&a), full(&b))
+}
+
+/// Las mismas banderas con los textos en español de Android 2.2.
+fn date_range_es(a: Civil, b: Civil, flags: i32, this_year: i64) -> String {
+    let has = |f: i32| flags & f != 0;
+    let (time, weekday, no_day) = (has(0x1), has(0x2), has(0x20));
+    let date = has(0x10) || no_day || (!time && !weekday);
+    let year = date && !has(0x8) && (has(0x4) || a.year != this_year || b.year != this_year);
+    let short = |s: &str, on: bool| if on { s.chars().take(3).collect() } else { s.to_string() };
+    let day_text = |c: &Civil| {
+        let name = short(DIAS[c.week_day() as usize], has(0x8000 | 0x8_0000));
+        let mut d = Vec::new();
+        if date {
+            if !no_day { d.push(c.day.to_string()); }
+            d.push(short(MESES[c.month as usize], has(0x1_0000 | 0x8_0000)));
+            if year { d.push(c.year.to_string()); }
+        }
+        let d = d.join(" de ");
+        match (weekday, d.is_empty()) { (false, _) => d, (true, true) => name, _ => format!("{name}, {d}") }
+    };
+    let time_text = |c: &Civil| format!("{:02}:{:02}", c.hour, c.minute);
     let full = |c: &Civil| match (day_text(c), time) {
         (d, false) => d,
         (d, true) if d.is_empty() => time_text(c),
@@ -235,7 +267,13 @@ impl Vm {
                 "getDayOfWeekString" | "getMonthString" => {
                     let day = name == "getDayOfWeekString";
                     // Calendar.SUNDAY es 1; los meses empiezan en 0.
-                    let full = if day { DAYS.get((a(0) as usize).wrapping_sub(1)) } else { MONTHS.get(a(0) as usize) }.copied().unwrap_or("");
+                    let (days, months) = if self.mini() { (&DIAS, &MESES) } else { (&DAYS, &MONTHS) };
+                    let full = if day { days.get((a(0) as usize).wrapping_sub(1)) } else { months.get(a(0) as usize) }.copied().unwrap_or("");
+                    if self.mini() {
+                        let n = match a(1) as i32 { 50 => 1, 40 if day => 2, 40 => 1, 20 | 30 => 3, _ => 99 };
+                        let h = self.alloc_string(&full.chars().take(n).collect::<String>());
+                        return Some(Ok(Outcome::ReturnObject(h)));
+                    }
                     match a(1) as i32 {
                         50 => full.get(..1), 40 if day => full.get(..2), 40 => full.get(..1), 20 | 30 => full.get(..3), _ => Some(full),
                     }.unwrap_or(full).to_string()
@@ -260,7 +298,8 @@ impl Vm {
                     let civil = |s: i64| Civil::from_secs(s + offset(&zone, s));
                     // Un final a medianoche cierra el día anterior.
                     let end = if flags & 1 == 0 && end > start && civil(end).secs().rem_euclid(86_400) == 0 { end - 1 } else { end };
-                    let text = date_range(civil(start), civil(end), flags, civil(now()).year);
+                    let range_text = if self.mini() { date_range_es } else { date_range };
+                    let text = range_text(civil(start), civil(end), flags, civil(now()).year);
                     if base == 2 {
                         let r = (|| {
                             let (fmt, value) = (self.alloc_string("%s"), self.alloc_string(&text));

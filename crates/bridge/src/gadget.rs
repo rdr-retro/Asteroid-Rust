@@ -68,11 +68,72 @@ pub fn usb_inventory() -> String {
     out
 }
 
+/// Kernels older than configfs gadgets (Galaxy S3 mini, 3.0): Android's own
+/// `android_usb` composite device, with its ACM serial function. The HTC One M7
+/// (3.4) is alike; Qualcomm kernels also want to know where the port ends.
+const ANDROID_USB: &str = "/sys/class/android_usb/android0";
+const PHY_GATE: &str = "/sys/bus/platform/devices/ab8500-usb.0/boot_time_device";
+
+/// HTC kernels (One M7, 3.4) have no `enable` nor `functions`: one number, a
+/// bit per function, turns them all on at once. 1 is storage, 2 adb, 16 HTC's
+/// own serial, 128 MTP and 1024 CDC-ACM (HTC's init scripts and kernel image).
+const HTC_SWITCH: &str = "/sys/devices/platform/android_usb/usb_function_switch";
+const HTC_ACM: &str = "1024";
+
+fn setup_htc(serial: &str, log: &dyn Fn(&str)) -> Result<PathBuf, String> {
+    let d = Path::new(ANDROID_USB);
+    // Whatever of this the kernel lets change; the rest stays HTC's.
+    let set: Vec<&str> = [("iManufacturer", "ASTEROID"), ("iProduct", "ASTEROID bridge"), ("iSerial", serial)]
+        .into_iter().filter(|(name, value)| d.join(name).exists() && fs::write(d.join(name), value).is_ok()).map(|(name, _)| name).collect();
+    write(HTC_SWITCH, HTC_ACM)?;
+    let tty = PathBuf::from("/dev/ttyGS0");
+    ensure_tty_node(&tty, 0);
+    let names = |p: &str| {
+        let mut v: Vec<String> = fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        v.sort();
+        v.join(" ")
+    };
+    let now = fs::read_to_string(HTC_SWITCH).unwrap_or_default().trim().replace('\n', " ");
+    log(&format!("puente usb: HTC, funciones {now:?}, textos {set:?}, android0=[{}], plataforma=[{}]",
+        names(ANDROID_USB), names("/sys/devices/platform/android_usb")));
+    if !tty.exists() { return Err("el núcleo de HTC no ha creado ttyGS0".into()); }
+    log(&format!("puente usb: puerto {}", tty.display()));
+    Ok(tty)
+}
+
+fn setup_android_usb(serial: &str, log: &dyn Fn(&str)) -> Result<PathBuf, String> {
+    let d = Path::new(ANDROID_USB);
+    if !d.join("enable").exists() && Path::new(HTC_SWITCH).exists() { return setup_htc(serial, log); }
+    // Its ids and functions only change while it is off.
+    write(d.join("enable"), "0")?;
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    write(d.join("idVendor"), &format!("{VENDOR_ID:04x}"))?;
+    write(d.join("idProduct"), &format!("{PRODUCT_ID:04x}"))?;
+    // Decimal here: 0xEF/2/1, misc device with an interface association.
+    for (name, value) in [("bDeviceClass", "239"), ("bDeviceSubClass", "2"), ("bDeviceProtocol", "1"),
+        ("iManufacturer", "ASTEROID"), ("iProduct", "ASTEROID bridge"), ("iSerial", serial), ("f_acm/instances", "1"), ("f_acm/acm_transports", "tty")] {
+        let _ = fs::write(d.join(name), value);
+    }
+    write(d.join("functions"), "acm")?;
+    write(d.join("enable"), "1")?;
+    // The AB8505 USB transceiver ignores the cable until userspace says it
+    // has booted; without this the phone never shows up on the host (v31).
+    if Path::new(PHY_GATE).exists() { write(PHY_GATE, "0")?; }
+    let tty = PathBuf::from("/dev/ttyGS0");
+    ensure_tty_node(&tty, 0);
+    let now = |name: &str| fs::read_to_string(d.join(name)).unwrap_or_default().trim().to_string();
+    if !tty.exists() { return Err(format!("android_usb sin ttyGS0; funciones={:?}", now("functions"))); }
+    let gate = fs::read_to_string(PHY_GATE).map_or("no existe".into(), |v| v.trim().to_string());
+    log(&format!("puente usb: android_usb con {}, estado {}, puerto {}, espera del cable {gate}", now("functions"), now("state"), tty.display()));
+    Ok(tty)
+}
+
 /// Create (or reuse) the ASTEROID gadget with one ACM function,
 /// bind it to the first UDC and return the tty the phone serves.
 pub fn setup_acm(serial: &str, log: &dyn Fn(&str)) -> Result<PathBuf, String> {
     mount_configfs(log);
     let root = Path::new(CONFIGFS).join("usb_gadget");
+    if !root.is_dir() && Path::new(ANDROID_USB).is_dir() { return setup_android_usb(serial, log); }
     if !root.is_dir() {
         return Err(format!("sin usb_gadget en configfs (kernel sin CONFIG_USB_CONFIGFS); {}", usb_inventory()));
     }

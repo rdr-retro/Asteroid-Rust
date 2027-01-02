@@ -153,7 +153,7 @@ fn read_response(stream: &mut dyn Channel, head_only: bool) -> Result<(Response,
     Ok((Response { head, body }, keep && rest == 0))
 }
 
-fn status(head: &str) -> i32 {
+pub(crate) fn status(head: &str) -> i32 {
     head.lines().next().and_then(|l| l.split_whitespace().nth(1)).and_then(|s| s.parse().ok()).unwrap_or(0)
 }
 

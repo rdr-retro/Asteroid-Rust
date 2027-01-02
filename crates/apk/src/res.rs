@@ -557,10 +557,17 @@ pub struct ResConfig {
 }
 
 impl ResConfig {
-    pub const fn legacy(dpi: u16) -> ResConfig {
+    pub fn legacy(dpi: u16) -> ResConfig {
+        let dpi = if mini() { 120 } else { dpi };
         ResConfig { modern: false, dpi, sdk: 8, night: false, spanish: false }
     }
 }
+
+/// Versión Galaxy Mini: recursos `ldpi`, los de su pantalla de 120 ppp, y en
+/// español cuando la app los trae.
+static MINI: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn set_mini() { MINI.store(true, std::sync::atomic::Ordering::Relaxed); }
+pub fn mini() -> bool { MINI.load(std::sync::atomic::Ordering::Relaxed) }
 
 /// Screen size in dp (width, height of the app area), shared by every
 /// package of the process: values-h600dp / layout-sw360dp selection.
@@ -746,9 +753,10 @@ fn config_score(data: &[u8], pos: usize, dpi: u16) -> i32 {
     if size < 28 { return 0; }
     let mut score = 0i32;
     let lang = data.get(cfg+8..cfg+10).unwrap_or(&[]);
-    if lang == [0,0] { score += 40; } else if lang == b"es" { score += 30; } else if lang == b"en" { score += 20; } else { score -= 50; }
+    if lang == [0,0] { score += 40; } else if lang == b"es" { score += if mini() { 200 } else { 30 }; } else if lang == b"en" { score += 20; } else { score -= 50; }
     let orientation = *data.get(cfg+12).unwrap_or(&0);
-    if orientation == 0 { score += 10; } else if orientation == 1 { score += 30; } else { score -= 60; }
+    let want = if mini() && { let (w, h) = screen_dp(); w > h } { 2 } else { 1 };
+    if orientation == 0 { score += 10; } else if orientation == want { score += 30; } else { score -= 60; }
     let density = u16le(data, cfg+14, "density").unwrap_or(0);
     // Prefer exact icon artwork, retaining the existing fallback order.
     score += match density {
@@ -756,6 +764,10 @@ fn config_score(data: &[u8], pos: usize, dpi: u16) -> i32 {
         160 => 40, 120 => 35, 240 => 30, 0 => 20, 320 => 10, 480 => 0,
         _ => 5,
     };
+    // Las apps del Mini: el diseño para pantallas pequeñas, si lo traen.
+    if mini() && size >= 32 {
+        score += match data.get(cfg+28).unwrap_or(&0) & 0x0f { 0 => 0, 1 => 4, 2 => 2, _ => -60 };
+    }
     if size >= 32 {
         let sdk = u16le(data, cfg+24, "sdk").unwrap_or(0);
         if sdk == 0 { score += 10; } else if sdk <= 8 { score += 20; } else if sdk <= 10 { score += 5; } else { score -= 40; }

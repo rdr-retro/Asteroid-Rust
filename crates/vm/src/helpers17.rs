@@ -112,7 +112,7 @@ impl Vm {
                 Some(Ok(Outcome::ReturnVoid))
             }
             "getTextAlignment" if sig == "()I" => int(match self.find_view_node_mut(recv)?.text_alignment { 0 => 1, v => v }),
-            "getRingtone" if declaring == "Landroid/media/RingtoneManager;" => Some(self.alloc_object("Landroid/media/Ringtone;").map(Outcome::ReturnObject)),
+            "getRingtone" | "getRingtoneFromResource" if declaring == "Landroid/media/RingtoneManager;" => Some(self.alloc_object("Landroid/media/Ringtone;").map(Outcome::ReturnObject)),
             // ColorStateList.isStateful: la primera entrada pide algún estado.
             "isStateful" if declaring == CSL => {
                 let specs = self.obj_field(recv, CSL, "mStateSpecs", "[[I");

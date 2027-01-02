@@ -215,6 +215,9 @@ impl Vm {
     }
 
     pub(crate) fn inst_broadcast(&mut self, action: &str, package: &str) {
+        // TouchWiz añade el icono al recibirlo, y solo sabe con su escritorio
+        // delante: si hay otra app, se le cuenta al volver.
+        if self.mini() && !self.mini_desktop_in_front() { self.mini_news.push((action.into(), package.into())); return; }
         let Ok(intent) = self.alloc_object("Landroid/content/Intent;") else { return };
         let a = self.alloc_string(action);
         if self.call_instance(intent, "<init>", "(Ljava/lang/String;)V", &[intent, a]).is_err() {

@@ -22,6 +22,18 @@ pub const RING: u32 = 5;
 pub const LINE: u32 = 6;
 pub const LAYER: u32 = 7;
 pub const CAMERA: u32 = 8;
+/// Un triángulo de OpenGL con su textura y su perspectiva. `src`, `data`,
+/// `round` y `radius[1..]` llevan, por vértice, x, y, 1/w, u y v (en texeles):
+/// x0 y0 w0 x1 | y1 w1 x2 y2 | w2 u0 v0 u1 | 0 v1 u2 v2. `solid`: cómo se mezcla
+/// (0 tapa, 1 color ya con su opacidad, 2 por opacidad; +4 sin textura, +8
+/// apunta su profundidad). `dst`: la profundidad de cada vértice y con qué
+/// función se compara (la de GL; 0, sin mirarla). Un `FILL` con `solid` a
+/// [`RESET`] borra además la profundidad.
+pub const TRI: u32 = 9;
+pub const RESET: u32 = 32;
+/// El lienzo de OpenGL ES 2 de una app (`tex`), como una capa. `color` cambia
+/// con cada fotograma suyo.
+pub const LIVE: u32 = 10;
 
 /// Una orden, tal como viaja (`struct orden`).
 #[repr(C)]
@@ -42,8 +54,13 @@ pub struct Op {
 impl Op {
     fn shift(&mut self, dx: f32, dy: f32) {
         let mv = |b: &mut Box4| { b[0] += dx; b[1] += dy; b[2] += dx; b[3] += dy; };
-        mv(&mut self.dst);
+        if self.kind != TRI { mv(&mut self.dst); }
         mv(&mut self.clip);
+        if self.kind == TRI {
+            self.src[0] += dx; self.src[3] += dx; self.data[2] += dx;
+            self.src[1] += dy; self.data[0] += dy; self.data[3] += dy;
+            return;
+        }
         mv(&mut self.round);
         if matches!(self.kind, ROUND | SHADOW | RING | LINE) { mv(&mut self.src); }
     }
@@ -52,7 +69,13 @@ impl Op {
         self.clip = meet(self.clip, c);
     }
 
-    fn area(&self) -> Box4 { meet(self.dst, self.clip) }
+    fn area(&self) -> Box4 {
+        if self.kind != TRI { return meet(self.dst, self.clip); }
+        let (s, d) = (&self.src, &self.data);
+        let (x, y) = ([s[0], s[3], d[2]], [s[1], d[0], d[3]]);
+        let (low, high) = (|v: [f32; 3]| v[0].min(v[1]).min(v[2]).floor(), |v: [f32; 3]| v[0].max(v[1]).max(v[2]).ceil());
+        meet([low(x), low(y), high(x), high(y)], self.clip)
+    }
 }
 
 fn meet(a: Box4, b: Box4) -> Box4 { [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])] }
@@ -187,6 +210,8 @@ pub struct Scene {
     pub layers: Vec<Layer>,
     pub ops: Vec<Op>,
     pub textures: HashMap<u32, Arc<Texture>>,
+    /// Lo que dibujan las apps con OpenGL ES 2.
+    pub live: Vec<Arc<crate::gles2::Live>>,
 }
 
 /// Mismas órdenes con las mismas imágenes: el mismo dibujo.
@@ -235,11 +260,34 @@ impl Scene {
         };
         for l in &other.layers { let ops = renumber(&l.ops, &slots); slots.push(self.add_layer(ops)); }
         self.textures.extend(other.textures.iter().map(|(k, v)| (*k, v.clone())));
+        for l in &other.live { if !self.live.iter().any(|m| m.id == l.id) { self.live.push(l.clone()); } }
         self.add_layer(renumber(&other.ops, &slots))
+    }
+
+    /// Un punto de un `TRI`, como lo hace la GPU.
+    fn triangle(&self, op: &Op, x: f32, y: f32) -> Option<([f32; 4], f32)> {
+        let (s, d, r, q) = (op.src, op.data, op.round, op.radius);
+        let v = [[s[0], s[1], s[2], r[1], r[2]], [s[3], d[0], d[1], r[3], q[1]], [d[2], d[3], r[0], q[2], q[3]]];
+        let side = |a: [f32; 5], b: [f32; 5]| (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]);
+        let all = (v[1][0] - v[0][0]) * (v[2][1] - v[0][1]) - (v[1][1] - v[0][1]) * (v[2][0] - v[0][0]);
+        if all.abs() < 1e-6 { return None; }
+        let k = [side(v[1], v[2]) / all, side(v[2], v[0]) / all, side(v[0], v[1]) / all];
+        if k.iter().any(|k| *k < 0.0) { return None; }
+        let z = (0..3).map(|i| k[i] * op.dst[i]).sum::<f32>();
+        let w = (0..3).map(|i| k[i] * v[i][2]).sum::<f32>();
+        let at = |n: usize| (0..3).map(|i| k[i] * v[i][2] * v[i][n]).sum::<f32>() / w;
+        let c = if op.solid & 4 != 0 { [1.0; 4] } else { self.textures.get(&op.tex).map_or([0.0; 4], |t| t.at(at(3), at(4))) };
+        let t = unpack(op.color);
+        Some((match op.solid & 3 {
+            0 => [c[0] * t[0], c[1] * t[1], c[2] * t[2], 1.0],
+            1 => std::array::from_fn(|i| c[i] * t[i]),
+            _ => { let a = c[3] * t[3]; [c[0] * t[0] * a, c[1] * t[1] * a, c[2] * t[2] * a, a] }
+        }, z))
     }
 
     /// Lo que aporta una orden en un punto: color premultiplicado.
     fn shade(&self, op: &Op, x: f32, y: f32, layer: &dyn Fn(u32, f32, f32) -> [f32; 4]) -> [f32; 4] {
+        if op.kind == TRI { return self.triangle(op, x, y).map_or([0.0; 4], |t| t.0); }
         let sd = |b: Box4, r: f32| {
             let qx = (x - (b[0] + b[2]) * 0.5).abs() - (b[2] - b[0]) * 0.5 + r;
             let qy = (y - (b[1] + b[3]) * 0.5).abs() - (b[3] - b[1]) * 0.5 + r;
@@ -265,7 +313,7 @@ impl Scene {
             }
             LAYER => d[2],
             // Sin GPU no hay imagen de la cámara: negro.
-            CAMERA => { c = [0.0, 0.0, 0.0, 1.0]; d[2] }
+            CAMERA | LIVE => { c = [0.0, 0.0, 0.0, 1.0]; d[2] }
             _ => 1.0,
         };
         if op.radius[0] > 0.0 { a *= (0.5 - sd(op.round, op.radius[0])).clamp(0.0, 1.0); }
@@ -309,14 +357,22 @@ impl Scene {
             std::array::from_fn(|i| ((a[i] as f32 * (1.0 - fx) + b[i] as f32 * fx) * (1.0 - fy) + (c[i] as f32 * (1.0 - fx) + d[i] as f32 * fx) * fy) / 255.0)
         };
         let mut out = vec![base; w * h];
+        let mut depth = if ops.iter().any(|o| o.kind == TRI && o.dst[3] > 0.0) { vec![1.0f32; w * h] } else { vec![] };
         for op in ops {
+            if op.kind == FILL && op.solid == RESET { depth.fill(1.0); }
             let b = meet(op.area(), self.full());
             if empty(b) { continue; }
             // Los píxeles cuyo centro cae dentro, como la GPU.
             let edge = |v: f32| (v - 0.5).ceil().max(0.0) as usize;
             for y in edge(b[1])..edge(b[3]).min(h) {
                 for x in edge(b[0])..edge(b[2]).min(w) {
-                    let s = self.shade(op, x as f32 + 0.5, y as f32 + 0.5, &from_layer);
+                    let s = if op.kind == TRI && op.dst[3] > 0.0 {
+                        let Some((s, z)) = self.triangle(op, x as f32 + 0.5, y as f32 + 0.5) else { continue };
+                        let old = &mut depth[y * w + x];
+                        if !crate::gpu::passes(op.dst[3] as u32, z, *old) { continue; }
+                        if op.solid & 8 != 0 { *old = z; }
+                        s
+                    } else { self.shade(op, x as f32 + 0.5, y as f32 + 0.5, &from_layer) };
                     let d = &mut out[y * w + x];
                     *d = std::array::from_fn(|i| (s[i] * 255.0 + d[i] as f32 * (1.0 - s[3]) + 0.5) as u8);
                 }
@@ -367,7 +423,7 @@ impl Recorder {
         if let Some(p) = self.patch.area {
             if cross(area, [p.0 as f32, p.1 as f32, p.2 as f32, p.3 as f32]) { self.flush(); }
         }
-        if let Some((r, rad)) = self.round { op.round = r; op.radius[0] = rad; }
+        if let Some((r, rad)) = self.round.filter(|_| op.kind != TRI) { op.round = r; op.radius[0] = rad; }
         self.ops.push(op);
     }
 
@@ -450,6 +506,17 @@ pub fn mask(w: usize, h: usize, cover: &[f32]) -> Arc<Texture> {
 const SAME: [f32; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 
 impl Framebuffer {
+    /// Otra pantalla igual, para dibujar encima. Una anotada ya está cerrada:
+    /// va entera como fondo de otra nueva.
+    pub(crate) fn over(base: &Framebuffer) -> Framebuffer {
+        if !base.recorded() { return base.clone(); }
+        let was = ON.replace(true);
+        let mut fb = Framebuffer::screen(base.width, base.height, 0xff00_0000);
+        set_recording(was);
+        fb.place(base, (0.0, 0.0), 1.0);
+        fb
+    }
+
     /// Pantalla vacía de un color: anotada o pintada, según el hilo.
     pub fn screen(width: usize, height: usize, fill: u32) -> Framebuffer {
         if !recording() { return Framebuffer::new(width, height, fill); }
@@ -612,6 +679,32 @@ impl Framebuffer {
         rec.emit(op);
     }
 
+    /// Una imagen que cambia en cada fotograma: entera, y que la escale la GPU.
+    pub(crate) fn rec_live(&mut self, img: &GuiImage, clip: Rect, at: Rect) {
+        thread_local! { static LAST: std::cell::RefCell<std::collections::VecDeque<(u64, Arc<Texture>)>> = const { std::cell::RefCell::new(std::collections::VecDeque::new()) }; }
+        let id = key(&(img.pixels.as_ptr() as usize, img.width, img.height, img.pixels.iter().step_by(img.pixels.len() / 997 + 1).fold(0u64, |h, p| (h.rotate_left(7) ^ *p as u64).wrapping_mul(0x9e37_79b9))));
+        let tex = LAST.with_borrow_mut(|l| {
+            if let Some(t) = l.iter().find(|t| t.0 == id) { return t.1.clone(); }
+            let t = Texture::new(img.width, img.height, Texels::Color(img.pixels.clone()));
+            l.push_back((id, t.clone()));
+            if l.len() > 2 { l.pop_front(); }
+            t
+        });
+        self.rec_image_at(&tex, corners(clip), corners(at));
+    }
+
+    /// Lo que dibuja una app con OpenGL ES 2, ocupando `at`.
+    pub(crate) fn rec_gles(&mut self, live: &Arc<crate::gles2::Live>, at: Box4) {
+        let Some(rec) = &mut self.rec else { return };
+        let (w, h) = (live.width as f32, live.height as f32);
+        let (sx, sy) = (w / (at[2] - at[0]), h / (at[3] - at[1]));
+        // OpenGL empieza por abajo.
+        rec.emit(Op { kind: LIVE, tex: live.id, color: live.last() as u32, dst: at, clip: at, src: [sx, 0.0, 0.0, -sy], data: [-at[0] * sx, h + at[1] * sy, 1.0, 0.0], ..Default::default() });
+        rec.scene.live.retain(|l| l.id != live.id);
+        rec.scene.live.push(live.clone());
+    }
+
+    pub(crate) fn rec_image_at(&mut self, tex: &Arc<Texture>, clip: Box4, dst: Box4) { self.rec_quad(IMAGE, tex, clip, dst, 0, 1.0) }
     pub(crate) fn rec_mask_at(&mut self, tex: &Arc<Texture>, clip: Box4, dst: Box4, color: u32) { self.rec_quad(MASK, tex, clip, dst, color, 1.0) }
 
     /// Lo que ve la cámara, en `dst`. `m` lleva de su esquina a la imagen
@@ -629,8 +722,23 @@ impl Framebuffer {
     pub(crate) fn embed(&mut self, canvas: &Framebuffer, clip: Rect, x: i32, y: i32) {
         let (Some(rec), Some(scene)) = (&mut self.rec, canvas.scene()) else { return };
         rec.scene.textures.extend(scene.textures.iter().map(|(k, t)| (*k, t.clone())));
+        for l in &scene.live { if !rec.scene.live.iter().any(|m| m.id == l.id) { rec.scene.live.push(l.clone()); } }
+        // Sus capas pasan a serlo de esta, con otro número.
+        let mut slots: Vec<u32> = Vec::new();
+        let renamed = |op: &mut Op, slots: &[u32]| if op.kind == LAYER { op.tex = slots.get(op.tex as usize).copied().unwrap_or(0); };
+        for l in &scene.layers {
+            let mut ops = l.ops.clone();
+            for op in &mut ops { renamed(op, &slots); }
+            slots.push(rec.scene.add_layer(ops));
+        }
         for op in &scene.ops {
             let mut op = *op;
+            renamed(&mut op, &slots);
+            if op.kind == LAYER {
+                let (m, dx, dy) = (op.src, x as f32, y as f32);
+                op.data[0] -= m[0] * dx + m[2] * dy;
+                op.data[1] -= m[1] * dx + m[3] * dy;
+            }
             op.shift(x as f32, y as f32);
             op.within(corners(clip));
             rec.emit(op);
@@ -731,12 +839,48 @@ pub(crate) fn close_canvas(view: u32, img: &GuiImage) {
     if fb.scene().is_some_and(|s| !s.ops.is_empty()) { VIEWS.with_borrow_mut(|v| v.insert(view, fb)); }
 }
 
+/// Cierra el lienzo abierto y lo devuelve; `None` si acabó pintándolo la CPU.
+pub(crate) fn take_canvas(img: &GuiImage) -> Option<Framebuffer> {
+    let mut fb = CANVASES.with_borrow_mut(|c| c.pop())?;
+    if !img.pixels.is_empty() { return None; }
+    fb.settle();
+    Some(fb)
+}
+/// Lo anotado para esa vista.
+pub(crate) fn view(view: u32) -> Option<Framebuffer> { VIEWS.with_borrow(|v| v.get(&view).cloned()) }
+/// Lo que se pondrá donde esté esa vista.
+pub(crate) fn keep_view(view: u32, fb: Framebuffer) { VIEWS.with_borrow_mut(|v| v.insert(view, fb)); }
+
 pub(crate) fn clear_views() { VIEWS.with_borrow_mut(|v| v.clear()); }
 
 /// Pone en `fb` lo que anotó una vista; `false` si no anotó nada.
 pub(crate) fn embed_view(fb: &mut Framebuffer, view: u32, clip: Rect, x: i32, y: i32) {
     VIEWS.with_borrow(|v| if let Some(c) = v.get(&view) { fb.embed(c, clip, x, y); });
 }
+
+thread_local! { static GL: std::cell::RefCell<HashMap<u32, Framebuffer>> = std::cell::RefCell::new(HashMap::new()); }
+/// Lo último que dibujó una vista de OpenGL, en órdenes.
+pub(crate) fn keep_gl(view: u32, (w, h): (usize, usize), ops: Vec<(Op, Option<Arc<Texture>>)>) {
+    let mut rec = Recorder::new(w, h);
+    for (op, tex) in ops {
+        if let Some(t) = tex { rec.scene.textures.insert(t.id, t); }
+        rec.emit(op);
+    }
+    rec.settle();
+    let fb = Framebuffer { width: w, height: h, pixels: Vec::new(), rec: Some(Box::new(rec)) };
+    GL.with_borrow_mut(|g| { if g.len() > 3 { g.clear(); } g.insert(view, fb); });
+}
+/// Lo pone en `fb`, anotado o pintado.
+pub(crate) fn put_gl(fb: &mut Framebuffer, view: u32, clip: Rect, x: i32, y: i32) {
+    GL.with_borrow(|g| {
+        let Some(c) = g.get(&view) else { return };
+        if fb.recorded() { return fb.embed(c, clip, x, y); }
+        let img = GuiImage { width: c.width, height: c.height, pixels: c.argb().into_owned(), nine_patch: false, shape: None };
+        img.blit(fb, clip, x, y, c.width as i32, c.height as i32);
+    });
+}
+/// Una textura que se queda quien la pide.
+pub(crate) fn own_texture(w: usize, h: usize, pixels: Vec<u32>) -> Arc<Texture> { Texture::new(w, h, Texels::Color(pixels)) }
 
 /// ¿Esta imagen es un lienzo que se está anotando?
 pub(crate) fn is_canvas(img: &GuiImage) -> bool {
@@ -755,7 +899,9 @@ pub(crate) fn on_canvas<T>(img: &GuiImage, f: impl FnOnce(&mut Framebuffer) -> T
 }
 
 /// Algo que no se sabe anotar: el lienzo pasa a tener píxeles de verdad.
+#[track_caller]
 pub(crate) fn give_up(img: &mut GuiImage) {
+    if std::env::var_os("A2_RINDE").is_some() && is_canvas(img) { eprintln!("rinde {}", std::panic::Location::caller()); }
     let Some(px) = on_canvas(img, |fb| {
         fb.settle();
         let s = fb.scene().expect("lienzo anotado");
@@ -913,7 +1059,7 @@ pub(crate) fn canvas_patch(img: &GuiImage, clip: &ClipRegion, b: Box4, f: impl F
 
 /// Lo que ya tiene el motor, para mandarle solo lo nuevo.
 #[derive(Default)]
-pub struct Wire { sent: HashMap<u32, u32>, frame: u32 }
+pub struct Wire { sent: HashMap<u32, u32>, frame: u32, /** Último fotograma de cada lienzo de app. */ live: HashMap<u32, u64> }
 
 impl Wire {
     /// Los mensajes de un fotograma, con las imágenes que le falten.
@@ -926,7 +1072,7 @@ impl Wire {
         };
         let words = |w: &[u32]| w.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
         let mut used: Vec<u32> = scene.layers.iter().flat_map(|l| &l.ops).chain(&scene.ops)
-            .filter(|o| matches!(o.kind, IMAGE | MASK)).map(|o| o.tex).collect();
+            .filter(|o| matches!(o.kind, IMAGE | MASK | TRI) && o.tex != 0).map(|o| o.tex).collect();
         used.sort_unstable();
         used.dedup();
         for id in used {
@@ -942,6 +1088,12 @@ impl Wire {
         if self.frame % 64 == 0 {
             let old: Vec<u32> = self.sent.iter().filter(|(_, f)| self.frame - **f > 300).map(|(id, _)| *id).collect();
             for id in old { self.sent.remove(&id); send(2, &[&words(&[id])])?; }
+        }
+        for l in &scene.live {
+            let raw = |w: &[u32]| -> Vec<u8> { words(w) };
+            let last = self.live.insert(l.id, l.last());
+            if last.is_none() { send(8, &[&words(&[l.id, l.width, l.height]), &raw(&l.base)])?; }
+            for (n, f) in &l.frames { if last.map_or(*n == l.last(), |last| *n > last) { send(9, &[&words(&[l.id]), &raw(f)])?; } }
         }
         let mut body = words(&[self.frame, scene.layers.len() as u32]);
         for l in &scene.layers {

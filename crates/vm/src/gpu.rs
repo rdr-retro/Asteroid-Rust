@@ -2,6 +2,7 @@
 //! Resolve both libraries lazily so 2D applications need neither one.
 #![allow(non_snake_case)]
 use super::{gui::GuiImage, ObjectKind, Outcome, Vm};
+#[cfg(all(target_env = "gnu", target_arch = "x86_64"))]
 use libloading::Library;
 use std::{
     ffi::{c_void, CStr},
@@ -9,16 +10,22 @@ use std::{
     sync::OnceLock,
 };
 type Handle = *mut c_void;
+#[path = "gl11.rs"]
+pub(crate) mod gl11;
+#[path = "soft_gl.rs"]
+mod soft;
 const END: i32 = 0x3038;
 const INVALID_OPERATION: u32 = 0x502;
 
 macro_rules! api {
     ($($name:ident($($arg:ty),*) $(-> $ret:ty)?;)+) => {
         struct Api {
-            _egl: Library, _gl: Library,
+            #[cfg(all(target_env = "gnu", target_arch = "x86_64"))]
+            _libs: Option<(Library, Library)>,
             $($name: unsafe extern "C" fn($($arg),*) $(-> $ret)?,)+
         }
         impl Api {
+            #[cfg(all(target_env = "gnu", target_arch = "x86_64"))]
             unsafe fn load() -> Result<Self, libloading::Error> {
                 let egl = Library::new("libEGL.so.1")?;
                 let gl = Library::new("libGL.so.1")?;
@@ -28,9 +35,11 @@ macro_rules! api {
                         let lib = if name.starts_with("egl") { &egl } else { &gl };
                         *lib.get(name.as_bytes())?
                     },)+
-                    _egl: egl, _gl: gl,
+                    _libs: Some((egl, gl)),
                 })
             }
+            /// Sin controlador de OpenGL: las nuestras.
+            fn soft() -> Self { Self { $($name: soft::$name,)+ #[cfg(all(target_env = "gnu", target_arch = "x86_64"))] _libs: None } }
         }
     };
 }
@@ -70,20 +79,68 @@ api! {
     glDisableClientState(u32);
     glVertexPointer(i32,u32,i32,*const c_void);
     glDrawArrays(u32,i32,i32);
+    glDrawElements(u32,i32,u32,*const c_void);
+    glColorPointer(i32,u32,i32,*const c_void);
+    glTexCoordPointer(i32,u32,i32,*const c_void);
+    glNormalPointer(u32,i32,*const c_void);
+    glActiveTexture(u32);
+    glClientActiveTexture(u32);
+    glGenTextures(i32,*mut u32);
+    glDeleteTextures(i32,*const u32);
+    glBindTexture(u32,u32);
+    glTexParameteri(u32,u32,i32);
+    glTexEnvf(u32,u32,f32);
+    glTexEnvfv(u32,u32,*const f32);
+    glTexImage2D(u32,i32,i32,i32,i32,i32,u32,u32,*const c_void);
+    glTexSubImage2D(u32,i32,i32,i32,i32,i32,u32,u32,*const c_void);
+    glCopyTexImage2D(u32,i32,u32,i32,i32,i32,i32,i32);
+    glCopyTexSubImage2D(u32,i32,i32,i32,i32,i32,i32,i32);
+    glPixelStorei(u32,i32);
+    glScissor(i32,i32,i32,i32);
+    glDepthMask(u8);
+    glColorMask(u8,u8,u8,u8);
+    glAlphaFunc(u32,f32);
+    glCullFace(u32);
+    glFrontFace(u32);
+    glHint(u32,u32);
+    glLineWidth(f32);
+    glPointSize(f32);
+    glPolygonOffset(f32,f32);
+    glLogicOp(u32);
+    glStencilFunc(u32,i32,u32);
+    glStencilOp(u32,u32,u32);
+    glStencilMask(u32);
+    glClearStencil(i32);
+    glNormal3f(f32,f32,f32);
+    glMultiTexCoord4f(u32,f32,f32,f32,f32);
+    glLightf(u32,u32,f32);
+    glLightfv(u32,u32,*const f32);
+    glLightModelf(u32,f32);
+    glLightModelfv(u32,*const f32);
+    glMaterialf(u32,u32,f32);
+    glMaterialfv(u32,u32,*const f32);
+    glFogf(u32,f32);
+    glFogfv(u32,*const f32);
+    glLoadMatrixf(*const f32);
+    glMultMatrixf(*const f32);
+    glGetIntegerv(u32,*mut i32);
+    glGetFloatv(u32,*mut f32);
     glReadPixels(i32,i32,i32,i32,u32,u32,Handle);
     glFinish();
     glFlush();
 }
 
+pub(crate) use soft::passes;
+
 pub(crate) struct Surface {
     api: &'static Api,
     display: Handle,
+    config: Handle,
     surface: Handle,
     context: Handle,
     pub size: (usize, usize),
     pub renderer: String,
-    enabled: bool,
-    vertex: Option<(u32, usize, usize, usize)>,
+    es1: gl11::State,
     error: u32,
 }
 
@@ -123,7 +180,14 @@ impl Surface {
         }
         static API: OnceLock<Result<Api, String>> = OnceLock::new();
         let a = API
-            .get_or_init(|| unsafe { Api::load().map_err(|e| e.to_string()) })
+            // `A2_GL=software` las usa aunque haya tarjeta, para comparar.
+            .get_or_init(|| {
+                #[cfg(all(target_env = "gnu", target_arch = "x86_64"))]
+                if std::env::var_os("A2_GL").is_none_or(|v| v != "software") {
+                    if let Ok(api) = unsafe { Api::load() } { return Ok(api); }
+                }
+                Ok(Api::soft())
+            })
             .as_ref()
             .map_err(Clone::clone)?;
         unsafe {
@@ -150,10 +214,10 @@ impl Surface {
                 display: d,
                 surface: (a.eglCreatePbufferSurface)(d, cfg, dims.as_ptr()),
                 context: (a.eglCreateContext)(d, cfg, null_mut(), null_mut()),
+                config: cfg,
                 size: (w, h),
                 renderer: String::new(),
-                enabled: false,
-                vertex: None,
+                es1: gl11::State::default(),
                 error: 0,
             };
             if s.surface.is_null() || s.context.is_null() {
@@ -164,11 +228,24 @@ impl Surface {
             if name.is_null() {
                 return Err("GL_RENDERER ausente".into());
             }
-            s.renderer = CStr::from_ptr(name).to_string_lossy().into_owned();
+            s.renderer = CStr::from_ptr(name.cast()).to_string_lossy().into_owned();
             (a.glClearColor)(0., 0., 0., 1.);
             (a.glClear)(0x4100);
             Ok(s)
         }
+    }
+    /// Otro tamaño con el mismo contexto: las texturas siguen ahí, como en Android.
+    pub fn resize(&mut self, w: usize, h: usize) -> bool {
+        if w == 0 || h == 0 || w > 4096 || h > 4096 || w * h > 8_388_608 { return false; }
+        let dims = [0x3057, w as i32, 0x3056, h as i32, END];
+        // SAFETY: la superficie vieja se suelta sin estar puesta en ningún hilo.
+        unsafe {
+            let new = (self.api.eglCreatePbufferSurface)(self.display, self.config, dims.as_ptr());
+            if new.is_null() { return false; }
+            (self.api.eglDestroySurface)(self.display, std::mem::replace(&mut self.surface, new));
+        }
+        self.size = (w, h);
+        true
     }
     fn bind(&self) -> Option<Binding> {
         unsafe {
@@ -178,6 +255,12 @@ impl Surface {
             ((self.api.eglMakeCurrent)(self.display, self.surface, self.surface, self.context) != 0)
                 .then(|| Binding(self.api, self.display))
         }
+    }
+    /// Lo dibujado, en órdenes, si las funciones son las nuestras.
+    pub(crate) fn orders(&self) -> Option<Vec<(crate::record::Op, Option<std::sync::Arc<crate::record::Texture>>)>> {
+        if self.renderer != soft::NAME { return None; }
+        let _current = self.bind()?;
+        soft::take_orders()
     }
     pub fn read(&self, img: &mut GuiImage) -> Result<(), String> {
         let (w, h) = self.size;
@@ -204,15 +287,13 @@ impl Surface {
         Ok(())
     }
     fn fail(&mut self, code: u32) -> Outcome {
+        if std::env::var_os("A2_GL").is_some() { eprintln!("GL: error {code:#x}"); }
         if self.error == 0 {
             self.error = code;
         }
         Outcome::ReturnVoid
     }
-    pub fn vertex_handle(&self) -> u32 {
-        self.vertex.map_or(0, |v| v.0)
-    }
-    pub fn call(&mut self, vm: &Vm, name: &str, args: &[u32]) -> Outcome {
+    pub fn call(&mut self, vm: &mut Vm, name: &str, args: &[u32]) -> Outcome {
         let a = self.api;
         let u = |i: usize| args.get(i).copied().unwrap_or(0);
         let f = |i| f32::from_bits(u(i));
@@ -232,19 +313,14 @@ impl Surface {
                         (a.glGetError)()
                     } as i32)
                 }
-                "glViewport" => (a.glViewport)(u(1) as i32, u(2) as i32, u(3) as i32, u(4) as i32),
+                "glViewport" => { self.es1_viewport([u(1) as i32, u(2) as i32, u(3) as i32, u(4) as i32]); (a.glViewport)(u(1) as i32, u(2) as i32, u(3) as i32, u(4) as i32) }
                 "glClearColor" => (a.glClearColor)(f(1), f(2), f(3), f(4)),
                 "glClearDepthf" => (a.glClearDepth)(d(1)),
                 "glClear" => (a.glClear)(u(1)),
-                "glEnable" | "glDisable" if !matches!(u(1), 0x0b71 | 0x0be2 | 0x0b44 | 0x0bd0) => {
-                    return self.fail(0x500)
-                }
-                "glEnable" => (a.glEnable)(u(1)),
-                "glDisable" => (a.glDisable)(u(1)),
                 "glDepthFunc" => (a.glDepthFunc)(u(1)),
                 "glBlendFunc" => (a.glBlendFunc)(u(1), u(2)),
                 "glShadeModel" => (a.glShadeModel)(u(1)),
-                "glMatrixMode" => (a.glMatrixMode)(u(1)),
+                "glMatrixMode" => { self.es1_mode(u(1)); (a.glMatrixMode)(u(1)) }
                 "glLoadIdentity" => (a.glLoadIdentity)(),
                 "glPushMatrix" => (a.glPushMatrix)(),
                 "glPopMatrix" => (a.glPopMatrix)(),
@@ -256,70 +332,7 @@ impl Surface {
                 "glColor4f" => (a.glColor4f)(f(1), f(2), f(3), f(4)),
                 "glFlush" => (a.glFlush)(),
                 "glFinish" => (a.glFinish)(),
-                "glEnableClientState" | "glDisableClientState" if u(1) == 0x8074 => {
-                    self.enabled = name == "glEnableClientState"
-                }
-                "glVertexPointer" => {
-                    let (size, stride) = (u(1) as usize, u(3) as usize);
-                    if u(2) != 0x1406 {
-                        return self.fail(0x500);
-                    }
-                    if !(2..=4).contains(&size) || stride > i32::MAX as usize {
-                        return self.fail(0x501);
-                    }
-                    let Some(ObjectKind::RustByteBuffer { pos, scale, .. }) =
-                        vm.object(u(4)).map(|o| &o.kind)
-                    else {
-                        return self.fail(INVALID_OPERATION);
-                    };
-                    self.vertex = Some((
-                        u(4),
-                        size,
-                        if stride == 0 { size * 4 } else { stride },
-                        pos.saturating_mul(*scale),
-                    ));
-                }
-                "glDrawArrays" => {
-                    let (mode, first, count) = (u(1), u(2) as usize, u(3) as usize);
-                    if mode > 6 {
-                        return self.fail(0x500);
-                    }
-                    if first > i32::MAX as usize || count > 1_000_000 {
-                        return self.fail(0x501);
-                    }
-                    if count == 0 {
-                        return Outcome::ReturnVoid;
-                    }
-                    let Some((handle, size, stride, offset)) = self.vertex.filter(|_| self.enabled)
-                    else {
-                        return self.fail(INVALID_OPERATION);
-                    };
-                    let Some(ObjectKind::RustByteBuffer {
-                        data, limit, scale, ..
-                    }) = vm.object(handle).map(|o| &o.kind)
-                    else {
-                        return self.fail(INVALID_OPERATION);
-                    };
-                    let end = offset
-                        .saturating_add((first + count - 1) * stride)
-                        .saturating_add(size * 4);
-                    if end > data.len().min(limit.saturating_mul(*scale)) {
-                        return self.fail(INVALID_OPERATION);
-                    }
-                    // Only enable this validated array for the synchronous draw.
-                    // No Java-provided pointer ever reaches the driver.
-                    (a.glEnableClientState)(0x8074);
-                    (a.glVertexPointer)(
-                        size as i32,
-                        0x1406,
-                        stride as i32,
-                        data.as_ptr().add(offset + first * stride).cast(),
-                    );
-                    (a.glDrawArrays)(mode, 0, count as i32);
-                    (a.glDisableClientState)(0x8074);
-                    (a.glVertexPointer)(4, 0x1406, 0, null_mut());
-                }
-                _ => return self.fail(INVALID_OPERATION),
+                _ => return self.es1_call(vm, name, args),
             }
         }
         Outcome::ReturnVoid

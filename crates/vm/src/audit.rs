@@ -1,7 +1,10 @@
 //! Consulta de enlaces para apk-audit. No invoca código de la aplicación.
 //! La VM que se consulta solo contiene el sistema, antes del registro
 //! automático de firmas solicitado por cada APK.
-use crate::{object::MethodKind, ApiProfile, Vm};
+use crate::{
+    object::{MethodKind, NativeFn},
+    ApiProfile, Vm,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Binding {
@@ -28,7 +31,9 @@ pub fn system_type(profile: ApiProfile, class: &str) -> bool {
 impl Vm {
     pub fn audit_method(&self, class: &str, name: &str, sig: &str, interface: bool) -> Binding {
         use Binding::*;
-        let found = self.find_method_declaring_uncached(class, name, sig);
+        let found = self
+            .find_method_declaring_uncached(class, name, sig)
+            .or_else(|| self.mini_borrowed(class, name, sig));
         let Some((owner, m)) = found else {
             if interface
                 && (self.classes.contains_key(class)
@@ -62,6 +67,7 @@ impl Vm {
             };
         }
         match m.kind {
+            MethodKind::Native(NativeFn::MiniDefault) => DefaultValue,
             MethodKind::Abstract if interface => ReceiverRequired,
             MethodKind::Abstract => Abstract,
             MethodKind::Native(_) => Registered,
