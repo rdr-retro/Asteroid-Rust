@@ -1,0 +1,7 @@
+prueba	resultado	detalle
+Parcel.writeInt + readInt	OK	valor esperado
+Parcel.writeByteArray + createByteArray	OK	valor esperado
+Parcel.writeParcelable(null)	OK	valor esperado
+Parcel.readParcelable(null)	OK	valor esperado
+TimeZone.getOffset(J)	FALLO	no such method Ljava/util/TimeZone;->getOffset(J)I
+Uri.getEncodedPath	FALLO	no such method Landroid/net/Uri;->getEncodedPath()Ljava/lang/String;

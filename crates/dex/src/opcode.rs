@@ -334,7 +334,8 @@ impl DisasmEntry {
     pub fn width(&self, insns: &[u16]) -> Result<usize, DecodeError> {
         Ok(match self {
             DisasmEntry::Instruction { decoded, .. } => decoded.width(),
-            DisasmEntry::PackedSwitch { size, .. } => 2 + 2 * *size as usize,
+            // ident + size + first_key (i32), followed by size i32 offsets.
+            DisasmEntry::PackedSwitch { size, .. } => 4 + 2 * *size as usize,
             DisasmEntry::SparseSwitch { size, .. } => 2 + 4 * *size as usize,
             DisasmEntry::ArrayData { element_width, size, .. } => {
                 let bytes = *size as usize * *element_width as usize;

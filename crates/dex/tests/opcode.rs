@@ -86,12 +86,12 @@ fn rejects_unknown_and_truncated() {
 fn disassembles_linearly_skipping_switch_payload() {
     // 0: packed-switch v0, +4   (31t, 3 units)
     // 3: nop                    (padding to payload)
-    // 4: packed-switch payload: sig, size=2, targets +6, +8 (ident+size+2*2 = 6 units)
-    // 10: return-void
+    // 4: packed-switch payload: sig, size=2, first_key=-1, targets +12, +12 (8 units)
+    // 12: return-void
     let insns: Vec<u16> = vec![
         0x002b, 0x0004, 0x0000, //
         0x0000, //
-        0x0100, 0x0002, 0x0006, 0x0000, 0x0008, 0x0000, //
+        0x0100, 0x0002, 0xffff, 0xffff, 0x000c, 0x0000, 0x000c, 0x0000, //
         0x000e,
     ];
     let entries = disassemble(&insns).unwrap();
@@ -103,7 +103,7 @@ fn disassembles_linearly_skipping_switch_payload() {
     }
     assert_eq!(entries[1].offset(), 3);
     assert_eq!(entries[2], DisasmEntry::PackedSwitch { offset: 4, size: 2 });
-    assert_eq!(entries[3].offset(), 10);
+    assert_eq!(entries[3].offset(), 12);
     match &entries[3] {
         DisasmEntry::Instruction { decoded, .. } => assert_eq!(decoded.mnemonic(), "return-void"),
         other => panic!("expected instruction, got {other:?}"),

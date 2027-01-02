@@ -371,6 +371,7 @@ mod netmon;
 mod sockets;
 mod messages;
 mod classmap;
+pub mod audit;
 mod spans;
 mod zlib;
 mod json;
