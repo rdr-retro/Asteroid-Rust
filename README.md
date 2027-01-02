@@ -5,6 +5,7 @@ Android 2.x Compatibility Layer · Rust
 ASTEROID ejecuta APK originales en un entorno gráfico propio. La primera fase cubre Android 2.x y toma Android 2.3.3 (API 10) como referencia. El soporte es parcial.
 
 - [Matriz de compatibilidad](docs/ANDROID2_COMPATIBILITY.md)
+- [Auditor de APK, pruebas de API y prioridades](docs/apk-audit.md)
 - [Pruebas, aplicaciones y pendientes](docs/ASTEROID_PROGRESS.md)
 - [Historial técnico](PORTING.md)
 - [Project documentation](project-documentation/README.md) (en inglés: cómo funciona y cómo continuarlo)

@@ -2236,6 +2236,10 @@ impl Vm {
         else { "Ljava/lang/Object;" }
     }
 
+    pub(super) fn auto_framework_owner(&self, desc: &str) -> bool {
+        AppClasses { classes: &self.classes, shadowed: &self.shadowed, dexes: &self.dexes }.is_framework(desc)
+    }
+
     /// Android 17: register framework classes/methods/fields the
     /// app's DEX actually references but this VM does not implement
     /// yet. Real implementations always win (existing methods are

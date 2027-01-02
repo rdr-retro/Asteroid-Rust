@@ -1,0 +1,7 @@
+prueba	resultado	detalle
+Parcel.writeInt + readInt	OK	valor esperado
+Parcel.writeByteArray + createByteArray	FALLO	se esperaban 3 bytes, se obtuvieron 0
+Parcel.writeParcelable(null)	FALLO	se esperaban 4 bytes escritos, se escribieron 0
+Parcel.readParcelable(null)	FALLO	se esperaba un objeto nulo y se obtuvo un valor distinto
+TimeZone.getOffset(J)	OK	valor esperado
+Uri.getEncodedPath	OK	valor esperado

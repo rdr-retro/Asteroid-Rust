@@ -151,6 +151,26 @@ impl DexFile {
     pub fn peek_method(&self, n: usize) -> Option<MethodRef> {
         match &self.raw { Some(r) => r.method(n).ok(), None => self.methods.get(n).cloned() }
     }
+    /// Lee los miembros sin decodificar nombres de fichero ni valores estáticos.
+    pub fn peek_class_data(&self, n: usize, code: bool) -> Result<Option<ClassData>, DexError> {
+        if n >= self.classes.len() {
+            return Err(DexError::IndexOutOfBounds { what: "class", index: n as u32 });
+        }
+        match &self.raw {
+            Some(r) => r.data_of(n, code),
+            None => Ok(self.classes[n].class_data.clone()),
+        }
+    }
+    /// Interfaces directas sin decodificar los valores estáticos de la clase.
+    pub fn peek_class_interfaces(&self, n: usize) -> Result<Vec<String>, DexError> {
+        if n >= self.classes.len() {
+            return Err(DexError::IndexOutOfBounds { what: "class", index: n as u32 });
+        }
+        match &self.raw {
+            Some(r) => r.type_list(r.class_word(n, 3)? as usize),
+            None => Ok(self.classes[n].interfaces.clone()),
+        }
+    }
     pub fn peek_class(&self, n: usize, code: bool) -> Result<ClassDef, DexError> {
         match &self.raw {
             Some(r) => r.class(n, code),
